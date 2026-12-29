@@ -1,0 +1,5 @@
+<resources>
+    <string name="app_name">OpenDeepX</string>
+    <string name="accessibility_label">OpenDeepX Screen Control</string>
+    <string name="accessibility_description">Allows OpenDeepX to read visible UI labels (trimmed for privacy and token limits) and execute taps, swipes, scrolls, and replies with confirmation gates. Auto-pauses on password fields and UPI/banking apps.</string>
+</resources>
