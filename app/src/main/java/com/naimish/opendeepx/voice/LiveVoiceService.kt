@@ -160,7 +160,7 @@ class LiveVoiceService : Service() {
                         JSONArray().put(
                             JSONObject().put(
                                 "text",
-                                "You are ${prefs.assistantName}, a concise live voice companion inside OpenDeepX. Language profile: ${prefs.languageProfile}. Explain PDFs/screens line by line when asked."
+                                "You are ${prefs.assistantName}, a concise live voice companion inside OpenDeepX. Language profile: ${prefs.languageProfile}. Target speaking pace: ${"%.1f".format(prefs.voiceSpeed)}x. Explain PDFs/screens line by line when asked."
                             )
                         )
                     )

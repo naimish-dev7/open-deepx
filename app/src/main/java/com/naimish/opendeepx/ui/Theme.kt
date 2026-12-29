@@ -10,6 +10,28 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+
+/**
+ * Live reactive visual state driven by the iOS-style Liquid Glass Sliders in Settings.
+ */
+object DeepXVisualState {
+    private val _glassIntensity = MutableStateFlow(0.78f)
+    val glassIntensity: StateFlow<Float> = _glassIntensity.asStateFlow()
+
+    private val _orbScale = MutableStateFlow(1.0f)
+    val orbScale: StateFlow<Float> = _orbScale.asStateFlow()
+
+    fun load(glass: Float, orb: Float) {
+        _glassIntensity.value = glass.coerceIn(0.35f, 1.0f)
+        _orbScale.value = orb.coerceIn(0.75f, 1.25f)
+    }
+
+    fun setGlassIntensity(v: Float) { _glassIntensity.value = v.coerceIn(0.35f, 1.0f) }
+    fun setOrbScale(v: Float) { _orbScale.value = v.coerceIn(0.75f, 1.25f) }
+}
 
 /**
  * OpenDeepX v2 — Obsidian Glass Cockpit Design System.

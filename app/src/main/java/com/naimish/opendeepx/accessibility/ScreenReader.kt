@@ -2,6 +2,7 @@ package com.naimish.opendeepx.accessibility
 
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
+import com.naimish.opendeepx.OpenDeepXApp
 import com.naimish.opendeepx.security.SafetyGuard
 import org.json.JSONArray
 import org.json.JSONObject
@@ -44,8 +45,9 @@ object ScreenReader {
         var hasPassword = false
         val rect = Rect()
 
+        val maxChars = runCatching { OpenDeepXApp.instance.prefs.tokenBudgetChars }.getOrDefault(MAX_TOTAL_CHARS)
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || depth > 14 || elements.length() >= MAX_NODES || lines.length >= MAX_TOTAL_CHARS) {
+            if (node == null || depth > 14 || elements.length() >= MAX_NODES || lines.length >= maxChars) {
                 return
             }
             if (!node.isVisibleToUser) return
@@ -84,7 +86,7 @@ object ScreenReader {
                         put("b", JSONArray(listOf(cx, cy)))
                     }
                     elements.put(obj)
-                    if (lines.length < MAX_TOTAL_CHARS) {
+                    if (lines.length < maxChars) {
                         lines.append("[${elements.length() - 1}] ")
                         if (roleTag(node).isNotEmpty()) lines.append("${roleTag(node)} ")
                         lines.append(if (label.isNotEmpty()) "\"$label\" " else "")
@@ -95,7 +97,7 @@ object ScreenReader {
 
             for (i in 0 until node.childCount) {
                 walk(node.getChild(i), depth + 1)
-                if (elements.length() >= MAX_NODES || lines.length >= MAX_TOTAL_CHARS) break
+                if (elements.length() >= MAX_NODES || lines.length >= maxChars) break
             }
         }
 

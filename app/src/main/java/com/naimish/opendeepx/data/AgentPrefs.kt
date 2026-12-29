@@ -93,6 +93,23 @@ class AgentPrefs(context: Context) {
         get() = sp.getString("custom_model_id", "openai/gpt-oss-20b") ?: "openai/gpt-oss-20b"
         set(value) = sp.edit().putString("custom_model_id", value.trim()).apply()
 
+    // Liquid Glass UI & Runtime Tuning Sliders
+    var glassIntensity: Float
+        get() = sp.getFloat("glass_intensity", 0.78f).coerceIn(0.35f, 1.0f)
+        set(value) = sp.edit().putFloat("glass_intensity", value.coerceIn(0.35f, 1.0f)).apply()
+
+    var orbScale: Float
+        get() = sp.getFloat("orb_scale", 1.0f).coerceIn(0.75f, 1.25f)
+        set(value) = sp.edit().putFloat("orb_scale", value.coerceIn(0.75f, 1.25f)).apply()
+
+    var voiceSpeed: Float
+        get() = sp.getFloat("voice_speed", 1.0f).coerceIn(0.7f, 1.5f)
+        set(value) = sp.edit().putFloat("voice_speed", value.coerceIn(0.7f, 1.5f)).apply()
+
+    var tokenBudgetChars: Int
+        get() = sp.getInt("token_budget_chars", 3800).coerceIn(1200, 6000)
+        set(value) = sp.edit().putInt("token_budget_chars", value.coerceIn(1200, 6000)).apply()
+
     // MCP Server (loopback 127.0.0.1 only)
     var mcpServerEnabled: Boolean
         get() = sp.getBoolean("mcp_server_enabled", false)

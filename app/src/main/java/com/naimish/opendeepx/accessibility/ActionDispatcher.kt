@@ -65,8 +65,10 @@ object ActionDispatcher {
                     actionName = normalized,
                     summary = "Allow \"$normalized\" ${if (detail.isNotBlank()) "($detail)" else ""}?",
                     onApprove = {
-                        executeAction(context, normalized, params, bypassConfirm = true)
                         AgentStateHub.clearConfirm()
+                        Thread {
+                            executeAction(context.applicationContext, normalized, params, bypassConfirm = true)
+                        }.start()
                     },
                     onDeny = {
                         AgentStateHub.clearConfirm()

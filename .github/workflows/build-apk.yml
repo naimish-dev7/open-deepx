@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build:
@@ -45,3 +45,23 @@ jobs:
           name: opendeepx-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
+
+      - name: Publish GitHub Release APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v3.0.0-liquid-glass
+          name: OpenDeepX v3.0.0 (iOS Liquid Glass + Pure Kotlin MCP)
+          make_latest: true
+          draft: false
+          prerelease: false
+          body: |
+            Automated pure-Kotlin APK build from `${{ github.sha }}`.
+
+            ### Highlights
+            - **iOS 26 Liquid Glass UI** — translucent layered obsidian glass surfaces, top specular gloss rims, drifting ambient aurora glow pools, and zero heavy blur stutter on Vivo Y35.
+            - **Draggable Liquid Glass Tab Slider** — slide or tap smoothly across `Chat`, `History`, `Saved`, and `Settings` with rubbery spring stretch & haptic ticks.
+            - **4 Live Liquid Glass Sliders** in Settings: Glass Glow/Refraction, Reactor Orb Scale, Voice Speed, and Context Token Trim Budget.
+            - **Full Working Cockpit**: In-place `+` Quick Presets sheet, tap-to-copy messages, History delete/clear, Saved custom routine builder, masked API keys + live **Test Active Key**, and loopback **Test Local MCP**.
+            - **100% Pure Kotlin** (`0` `.java` files), strict `127.0.0.1` MCP Bearer server for `agy`, and Banking-Safe Shield.
+          files: |
+            app/build/outputs/apk/debug/app-debug.apk
