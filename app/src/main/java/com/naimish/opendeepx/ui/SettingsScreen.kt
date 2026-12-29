@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.AudioManager
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
@@ -62,6 +63,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.naimish.opendeepx.OpenDeepXApp
+import com.naimish.opendeepx.accessibility.ActionDispatcher
 import com.naimish.opendeepx.accessibility.OpenDeepXAccessibilityService
 import com.naimish.opendeepx.ai.AiRouter
 import com.naimish.opendeepx.data.AgentPrefs
@@ -69,7 +71,10 @@ import com.naimish.opendeepx.mcp.McpClient
 import com.naimish.opendeepx.mcp.McpServerService
 import com.naimish.opendeepx.model.AgentStateHub
 import com.naimish.opendeepx.model.ProviderType
+import com.naimish.opendeepx.voice.LiveVoiceService
+import com.naimish.opendeepx.voice.WakeWordService
 import kotlinx.coroutines.launch
+import org.json.JSONObject
 import kotlin.math.roundToInt
 
 @Composable
@@ -84,6 +89,26 @@ fun SettingsScreen(
 
     val mcpRunning by AgentStateHub.mcpRunning.collectAsState()
     val mcpLogs by AgentStateHub.mcpLogs.collectAsState()
+    val wakeRunning by AgentStateHub.wakeWordRunning.collectAsState()
+    val lastWakeEvent by AgentStateHub.lastWakeEvent.collectAsState()
+    val pausedForBanking by AgentStateHub.pausedForBanking.collectAsState()
+
+    val audioMgr = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val maxVol = remember { audioMgr.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1) }
+    var mediaVolume by remember {
+        mutableFloatStateOf(audioMgr.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol.toFloat())
+    }
+    val canWriteSettings = Settings.System.canWrite(context)
+    var brightness by remember {
+        val raw = runCatching {
+            Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS)
+        }.getOrDefault(140)
+        mutableFloatStateOf((raw / 255f).coerceIn(0.05f, 1.0f))
+    }
+    var scrollDuration by remember { mutableFloatStateOf(prefs.scrollDurationMs.toFloat()) }
+    var wakeCooldown by remember { mutableFloatStateOf(prefs.wakeCooldownMs.toFloat()) }
+    var wakePhrases by remember { mutableStateOf(prefs.wakePhrasesCsv) }
+    var wakeGreeting by remember { mutableStateOf(prefs.wakeGreeting) }
 
     // Live Liquid Glass Sliders state
     var glassIntensity by remember { mutableFloatStateOf(prefs.glassIntensity) }
@@ -138,6 +163,191 @@ fun SettingsScreen(
                 Column {
                     Text("Cockpit Settings", style = MaterialTheme.typography.titleMedium)
                     Text("iOS Liquid Glass · 100% Pure Kotlin", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
+        // 0. JARVIS ALWAYS-ON WAKE WORD (WORKS ACROSS OTHER APPS)
+        item {
+            SettingsGroupCard(
+                title = "Jarvis Wake Word",
+                subtitle = "Works across other apps · Auto-pauses on Banking/UPI",
+                glassIntensity = glassIntensity
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (wakeRunning) DeepXColors.EmeraldDim else Color.White.copy(alpha = 0.06f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (wakeRunning) DeepXColors.EmeraldLive else DeepXColors.InkDim)
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = if (wakeRunning) "Armed · ${lastWakeEvent.ifBlank { "Listening" }}" else "Disarmed",
+                                color = if (wakeRunning) DeepXColors.EmeraldLive else DeepXColors.InkSoft,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                    Switch(
+                        checked = wakeRunning,
+                        onCheckedChange = { enable ->
+                            prefs.wakeWordEnabled = enable
+                            val svc = Intent(context, WakeWordService::class.java)
+                            if (enable) {
+                                onRequestMicPermission()
+                                ContextCompat.startForegroundService(context, svc)
+                            } else {
+                                context.stopService(svc)
+                            }
+                        },
+                        colors = SwitchDefaults.colors(checkedThumbColor = DeepXColors.BgTop, checkedTrackColor = DeepXColors.EmeraldLive)
+                    )
+                }
+                Spacer(Modifier.height(10.dp))
+                FieldBox("Wake Phrases (comma-separated)", wakePhrases) {
+                    wakePhrases = it
+                    prefs.wakePhrasesCsv = it
+                }
+                Spacer(Modifier.height(8.dp))
+                FieldBox("Spoken Greeting (TTS)", wakeGreeting) {
+                    wakeGreeting = it
+                    prefs.wakeGreeting = it
+                }
+                Spacer(Modifier.height(12.dp))
+                LiquidGlassSlider(
+                    label = "Wake Listen Restart Pace",
+                    valueText = "${"%.1f".format(wakeCooldown / 1000f)}s",
+                    value = wakeCooldown,
+                    valueRange = 500f..3000f,
+                    accent = DeepXColors.PrimaryCyan,
+                    glassIntensity = glassIntensity,
+                    onValueChange = { v ->
+                        wakeCooldown = v
+                        prefs.wakeCooldownMs = v.toLong()
+                    }
+                )
+                Spacer(Modifier.height(10.dp))
+                Button(
+                    onClick = {
+                        onRequestMicPermission()
+                        val i = Intent(context, WakeWordService::class.java).setAction(WakeWordService.ACTION_SIMULATE)
+                        ContextCompat.startForegroundService(context, i)
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = DeepXColors.PrimaryCyan, contentColor = Color(0xFF04101C)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Test \"Wake Up Daddy's Home\"", fontWeight = FontWeight.SemiBold, fontSize = 12.5.sp)
+                }
+            }
+        }
+
+        // 0.5 MASTER PHONE CONTROL — LIQUID GLASS DECK
+        item {
+            SettingsGroupCard(
+                title = "Master Phone Control",
+                subtitle = "Live hardware sliders & instant system commands",
+                glassIntensity = glassIntensity
+            ) {
+                LiquidGlassSlider(
+                    label = "Media Volume",
+                    valueText = "${(mediaVolume * 100).roundToInt()}%",
+                    value = mediaVolume,
+                    valueRange = 0f..1f,
+                    accent = DeepXColors.EmeraldLive,
+                    glassIntensity = glassIntensity,
+                    onValueChange = { v ->
+                        mediaVolume = v
+                        val idx = (v * maxVol).roundToInt().coerceIn(0, maxVol)
+                        runCatching { audioMgr.setStreamVolume(AudioManager.STREAM_MUSIC, idx, 0) }
+                    }
+                )
+                Spacer(Modifier.height(14.dp))
+                LiquidGlassSlider(
+                    label = "Screen Brightness",
+                    valueText = "${(brightness * 100).roundToInt()}%",
+                    value = brightness,
+                    valueRange = 0.05f..1f,
+                    accent = DeepXColors.AmberShield,
+                    glassIntensity = glassIntensity,
+                    onValueChange = { v ->
+                        brightness = v
+                        if (Settings.System.canWrite(context)) {
+                            runCatching {
+                                Settings.System.putInt(
+                                    context.contentResolver,
+                                    Settings.System.SCREEN_BRIGHTNESS,
+                                    (v * 255f).roundToInt().coerceIn(10, 255)
+                                )
+                            }
+                        }
+                    }
+                )
+                if (!canWriteSettings) {
+                    Spacer(Modifier.height(6.dp))
+                    TonalChip("Allow Brightness Control") {
+                        context.startActivity(
+                            Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS, Uri.parse("package:${context.packageName}"))
+                        )
+                    }
+                }
+                Spacer(Modifier.height(14.dp))
+                LiquidGlassSlider(
+                    label = "Scroll & Gesture Speed",
+                    valueText = "${scrollDuration.roundToInt()} ms",
+                    value = scrollDuration,
+                    valueRange = 150f..650f,
+                    accent = DeepXColors.ElectricBlue,
+                    glassIntensity = glassIntensity,
+                    onValueChange = { v ->
+                        scrollDuration = v
+                        prefs.scrollDurationMs = v.toLong()
+                    }
+                )
+                Spacer(Modifier.height(12.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        MasterActionChip("Back", Modifier.weight(1f)) {
+                            ActionDispatcher.executeAction(context, "back", JSONObject())
+                        }
+                        MasterActionChip("Home", Modifier.weight(1f)) {
+                            ActionDispatcher.executeAction(context, "home", JSONObject())
+                        }
+                        MasterActionChip("Recents", Modifier.weight(1f)) {
+                            ActionDispatcher.executeAction(context, "recents", JSONObject())
+                        }
+                        MasterActionChip("Scroll ↓", Modifier.weight(1f)) {
+                            ActionDispatcher.executeAction(context, "scroll", JSONObject().put("direction", "down"))
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        MasterActionChip("Scroll ↑", Modifier.weight(1f)) {
+                            ActionDispatcher.executeAction(context, "scroll", JSONObject().put("direction", "up"))
+                        }
+                        MasterActionChip(if (pausedForBanking) "Resume" else "Bank Pause", Modifier.weight(1f), tint = DeepXColors.AmberShield) {
+                            AgentStateHub.setPausedForBanking(!pausedForBanking)
+                        }
+                        MasterActionChip("STOP ALL", Modifier.weight(1.4f), tint = DeepXColors.CoralStop) {
+                            AgentStateHub.setStopKillSwitch(true)
+                            context.stopService(Intent(context, LiveVoiceService::class.java))
+                            context.stopService(Intent(context, WakeWordService::class.java))
+                            context.stopService(Intent(context, McpServerService::class.java))
+                            Toast.makeText(context, "All services stopped", Toast.LENGTH_SHORT).show()
+                        }
+                    }
                 }
             }
         }
@@ -584,6 +794,31 @@ private fun PermissionRow(
         }
         Spacer(Modifier.width(8.dp))
         TonalChip(if (granted && actionLabel == "Grant") "Ready" else actionLabel, onClick)
+    }
+}
+
+@Composable
+private fun MasterActionChip(
+    label: String,
+    modifier: Modifier = Modifier,
+    tint: Color = DeepXColors.PrimaryCyan,
+    onClick: () -> Unit
+) {
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(tint.copy(alpha = 0.14f))
+            .clickable { onClick() }
+            .padding(horizontal = 6.dp, vertical = 9.dp)
+    ) {
+        Text(
+            text = label,
+            color = tint,
+            fontSize = 10.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
     }
 }
 

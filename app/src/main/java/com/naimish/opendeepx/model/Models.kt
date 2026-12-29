@@ -115,6 +115,12 @@ object AgentStateHub {
     private val _mcpRunning = MutableStateFlow(false)
     val mcpRunning: StateFlow<Boolean> = _mcpRunning.asStateFlow()
 
+    private val _wakeWordRunning = MutableStateFlow(false)
+    val wakeWordRunning: StateFlow<Boolean> = _wakeWordRunning.asStateFlow()
+
+    private val _lastWakeEvent = MutableStateFlow("")
+    val lastWakeEvent: StateFlow<String> = _lastWakeEvent.asStateFlow()
+
     private val _mcpLogs = MutableStateFlow<List<McpLogEntry>>(emptyList())
     val mcpLogs: StateFlow<List<McpLogEntry>> = _mcpLogs.asStateFlow()
 
@@ -149,6 +155,14 @@ object AgentStateHub {
 
     fun setMcpRunning(running: Boolean) {
         _mcpRunning.value = running
+    }
+
+    fun setWakeWordRunning(running: Boolean) {
+        _wakeWordRunning.value = running
+    }
+
+    fun setLastWakeEvent(text: String) {
+        _lastWakeEvent.value = text
     }
 
     fun setForegroundPkg(pkg: String) {

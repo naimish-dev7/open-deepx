@@ -2,6 +2,7 @@ package com.naimish.opendeepx.accessibility
 
 import android.accessibilityservice.AccessibilityService
 import android.view.accessibility.AccessibilityEvent
+import com.naimish.opendeepx.OpenDeepXApp
 import com.naimish.opendeepx.model.AgentStateHub
 import com.naimish.opendeepx.security.SafetyGuard
 
@@ -53,11 +54,12 @@ class OpenDeepXAccessibilityService : AccessibilityService() {
         val dm = resources.displayMetrics
         val w = dm.widthPixels.toFloat()
         val h = dm.heightPixels.toFloat()
+        val ms = runCatching { OpenDeepXApp.instance.prefs.scrollDurationMs }.getOrDefault(260L)
         return when (direction) {
-            "up" -> dispatchSwipe(w * 0.5f, h * 0.28f, w * 0.5f, h * 0.74f, 260L)
-            "left" -> dispatchSwipe(w * 0.80f, h * 0.5f, w * 0.20f, h * 0.5f, 240L)
-            "right" -> dispatchSwipe(w * 0.20f, h * 0.5f, w * 0.80f, h * 0.5f, 240L)
-            else -> dispatchSwipe(w * 0.5f, h * 0.74f, w * 0.5f, h * 0.26f, 260L)
+            "up" -> dispatchSwipe(w * 0.5f, h * 0.28f, w * 0.5f, h * 0.74f, ms)
+            "left" -> dispatchSwipe(w * 0.80f, h * 0.5f, w * 0.20f, h * 0.5f, (ms * 0.9f).toLong().coerceAtLeast(120L))
+            "right" -> dispatchSwipe(w * 0.20f, h * 0.5f, w * 0.80f, h * 0.5f, (ms * 0.9f).toLong().coerceAtLeast(120L))
+            else -> dispatchSwipe(w * 0.5f, h * 0.74f, w * 0.5f, h * 0.26f, ms)
         }
     }
 

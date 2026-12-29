@@ -1,11 +1,15 @@
 # OpenDeepX
 
 Standalone **100% Kotlin** Android AI agent cockpit for **Vivo Y35** (Android 11+, no root, no PC, no ADB/Shizuku) combining:
-- **OpenUltron-inspired** dark cockpit HUD aesthetic + floating status pill
-- **OpenPhoneUse-inspired** model-picker pill, step accordion, 4-tab navigation (`Chat / History / Saved / Settings`), and 5-provider "Connect an AI" screen
-- **Deepx Live Voice** bidirectional WebSocket streaming (editable endpoint, model alias, 30 voice slots, Hindi/Hinglish/Urdu/Bangla/Nepali/English + auto-switch, exponential backoff & HTTP 429/503 fallback)
-- **Strict Safety Guardrails**: aggressive token trimming (~2,500–4,000 tokens), persistent STOP kill-switch, send/delete/payment confirmation modal, password field & UPI/banking auto-pause, and quick "Pause for Banking" toggle
+- **iOS 26 Liquid Glass UI** — translucent layered obsidian surfaces, top specular gloss rims, drifting ambient aurora glow pools, and draggable **Liquid Glass Tab Slider** (`Chat / History / Saved / Settings`)
+- **Always-On Jarvis Wake-Word (`WakeWordService.kt`)** — works across **other apps** (`"Wake up daddy's home"`, `"Hey Jarvis"`, `"Jarvis"`, plus editable custom phrases). Pops up the glowing floating HUD orb, fires haptic + chime + built-in TTS greeting, runs inline commands (`open youtube`, `scroll down`, `go home`, `go back`, `recents`, `pause banking`), or starts hands-free Live Voice. Auto-pauses on Banking/UPI apps.
+- **Liquid Glass Master Phone Control Deck** — live Media Volume, Screen Brightness (with safe `WRITE_SETTINGS` shortcut), Gesture/Scroll Pace, Wake Listen Pace, Glass Glow/Frost, Reactor Orb Scale, Live Voice Speed, and Screen Token Budget sliders + 8 instant hardware/system action chips
+- **OpenPhoneUse-inspired** model-picker sheet, step accordion, preset routines, and 5-provider "Connect an AI" screen (masked keys + live **Test Active Key**)
+- **Strict Safety Guardrails**: aggressive token trimming, persistent STOP kill-switch, send/delete/payment confirmation modal, password field & UPI/banking auto-pause, and quick "Bank" toggle
 - **Full Pure-Kotlin MCP Server & Client** (`McpProtocol.kt`, `McpServerService.kt`, `McpClient.kt`) connectable directly to `agy` CLI over loopback HTTP (`127.0.0.1`)
+
+## Latest Release
+Download the installable APK directly from [GitHub Releases](https://github.com/naimish-dev7/open-deepx/releases/latest).
 
 ## Pure Kotlin Architecture
 - Zero `.java`, `.py`, `.js`, or Node.js bridge files

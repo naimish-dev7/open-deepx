@@ -37,11 +37,21 @@ class OpenDeepXApp : Application() {
                 description = "Loopback HTTP/SSE MCP server for connecting agy CLI."
             }
         )
+        nm.createNotificationChannel(
+            NotificationChannel(
+                CHANNEL_WAKE,
+                "Jarvis Wake-Word Listener",
+                NotificationManager.IMPORTANCE_LOW
+            ).apply {
+                description = "Listens in the background for wake phrases even over other apps."
+            }
+        )
     }
 
     companion object {
         const val CHANNEL_VOICE = "opendeepx_voice"
         const val CHANNEL_MCP = "opendeepx_mcp"
+        const val CHANNEL_WAKE = "opendeepx_wake"
 
         @Volatile
         lateinit var instance: OpenDeepXApp

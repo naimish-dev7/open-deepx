@@ -110,6 +110,30 @@ class AgentPrefs(context: Context) {
         get() = sp.getInt("token_budget_chars", 3800).coerceIn(1200, 6000)
         set(value) = sp.edit().putInt("token_budget_chars", value.coerceIn(1200, 6000)).apply()
 
+    // Background Wake-Word & Master Phone Control preferences
+    var wakeWordEnabled: Boolean
+        get() = sp.getBoolean("wake_word_enabled", false)
+        set(value) = sp.edit().putBoolean("wake_word_enabled", value).apply()
+
+    var wakePhrasesCsv: String
+        get() = sp.getString(
+            "wake_phrases_csv",
+            "wake up daddy's home,wake up daddys home,daddy's home,hey jarvis,wake up jarvis,jarvis"
+        ) ?: "wake up daddy's home,hey jarvis,jarvis"
+        set(value) = sp.edit().putString("wake_phrases_csv", value.trim()).apply()
+
+    var wakeGreeting: String
+        get() = sp.getString("wake_greeting", "Welcome home boss. Online and ready.") ?: "Welcome home boss. Online and ready."
+        set(value) = sp.edit().putString("wake_greeting", value.trim()).apply()
+
+    var wakeCooldownMs: Long
+        get() = sp.getLong("wake_cooldown_ms", 1100L).coerceIn(500L, 3000L)
+        set(value) = sp.edit().putLong("wake_cooldown_ms", value.coerceIn(500L, 3000L)).apply()
+
+    var scrollDurationMs: Long
+        get() = sp.getLong("scroll_duration_ms", 260L).coerceIn(150L, 650L)
+        set(value) = sp.edit().putLong("scroll_duration_ms", value.coerceIn(150L, 650L)).apply()
+
     // MCP Server (loopback 127.0.0.1 only)
     var mcpServerEnabled: Boolean
         get() = sp.getBoolean("mcp_server_enabled", false)

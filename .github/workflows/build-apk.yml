@@ -49,19 +49,18 @@ jobs:
       - name: Publish GitHub Release APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v3.0.0-liquid-glass
-          name: OpenDeepX v3.0.0 (iOS Liquid Glass + Pure Kotlin MCP)
+          tag_name: v4.0.0-jarvis-final
+          name: OpenDeepX v4.0.0 (Jarvis Wake Word + Liquid Glass Master Control)
           make_latest: true
           draft: false
           prerelease: false
           body: |
             Automated pure-Kotlin APK build from `${{ github.sha }}`.
 
-            ### Highlights
-            - **iOS 26 Liquid Glass UI** — translucent layered obsidian glass surfaces, top specular gloss rims, drifting ambient aurora glow pools, and zero heavy blur stutter on Vivo Y35.
-            - **Draggable Liquid Glass Tab Slider** — slide or tap smoothly across `Chat`, `History`, `Saved`, and `Settings` with rubbery spring stretch & haptic ticks.
-            - **4 Live Liquid Glass Sliders** in Settings: Glass Glow/Refraction, Reactor Orb Scale, Voice Speed, and Context Token Trim Budget.
-            - **Full Working Cockpit**: In-place `+` Quick Presets sheet, tap-to-copy messages, History delete/clear, Saved custom routine builder, masked API keys + live **Test Active Key**, and loopback **Test Local MCP**.
+            ### What's New (Final Plan v4.0.0)
+            - **Always-On Background Wake-Word (`WakeWordService.kt`)** — works across **other apps** (`"Wake up daddy's home"`, `"Hey Jarvis"`, `"Jarvis"`, plus editable custom phrases). Pops up the glowing Liquid Glass floating orb HUD, fires haptic + chime, speaks TTS greeting, executes inline commands (`open youtube`, `scroll down`, `go home`, `go back`, `recents`, `pause banking`), or launches Live Voice hands-free.
+            - **One-Tap `WAKE` Pill** in the top cockpit bar + `"Test Wake Word"` button & notification quick-action (`WAKE NOW`).
+            - **Liquid Glass Slider — Master Phone Control Deck**: live Media Volume, Screen Brightness (w/ safe `WRITE_SETTINGS` shortcut), Gesture/Scroll Pace, Wake Cooldown, Glass Glow/Frost, Reactor Orb Scale, Voice Speed, and Screen Token Budget — plus 8 real quick-control buttons (`Back`, `Home`, `Recents`, `Scroll ↓`, `Scroll ↑`, `Test Wake`, `Bank Pause`, `STOP ALL`).
             - **100% Pure Kotlin** (`0` `.java` files), strict `127.0.0.1` MCP Bearer server for `agy`, and Banking-Safe Shield.
           files: |
             app/build/outputs/apk/debug/app-debug.apk

@@ -88,6 +88,7 @@ import com.naimish.opendeepx.model.ProviderType
 import com.naimish.opendeepx.model.SavedPrompt
 import com.naimish.opendeepx.model.VoiceHudState
 import com.naimish.opendeepx.voice.LiveVoiceService
+import com.naimish.opendeepx.voice.WakeWordService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -121,6 +122,7 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
     val pausedForBanking by AgentStateHub.pausedForBanking.collectAsState()
     val stopKillSwitch by AgentStateHub.stopKillSwitch.collectAsState()
     val mcpRunning by AgentStateHub.mcpRunning.collectAsState()
+    val wakeRunning by AgentStateHub.wakeWordRunning.collectAsState()
     val hudState by AgentStateHub.hudState.collectAsState()
     val pendingConfirm by AgentStateHub.pendingConfirm.collectAsState()
 
@@ -224,6 +226,17 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
         }
     }
 
+    fun toggleWakeWord() {
+        if (wakeRunning) {
+            prefs.wakeWordEnabled = false
+            context.stopService(Intent(context, WakeWordService::class.java))
+        } else {
+            onRequestMicPermission()
+            prefs.wakeWordEnabled = true
+            ContextCompat.startForegroundService(context, Intent(context, WakeWordService::class.java))
+        }
+    }
+
     val navItems = remember {
         listOf(
             LiquidNavItem("Chat", DeepXIcons.Chat),
@@ -251,6 +264,7 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
             TopCockpitBar(
                 activeProvider = activeProvider,
                 pausedForBanking = pausedForBanking,
+                wakeRunning = wakeRunning,
                 hudState = hudState,
                 glassIntensity = glassIntensity,
                 modelSheetOpen = modelSheetOpen,
@@ -261,6 +275,10 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                 onToggleBank = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     AgentStateHub.setPausedForBanking(!pausedForBanking)
+                },
+                onToggleWake = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    toggleWakeWord()
                 },
                 onToggleLive = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -589,11 +607,13 @@ private fun LaunchSplashOverlay() {
 private fun TopCockpitBar(
     activeProvider: ProviderType,
     pausedForBanking: Boolean,
+    wakeRunning: Boolean,
     hudState: VoiceHudState,
     glassIntensity: Float,
     modelSheetOpen: Boolean,
     onOpenModelPicker: () -> Unit,
     onToggleBank: () -> Unit,
+    onToggleWake: () -> Unit,
     onToggleLive: () -> Unit
 ) {
     val liveActive = hudState == VoiceHudState.LISTENING || hudState == VoiceHudState.SPEAKING
@@ -656,7 +676,37 @@ private fun TopCockpitBar(
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            // One-tap Jarvis Wake-Word Pill
+            Box(
+                modifier = Modifier
+                    .liquidGlass(
+                        shape = RoundedCornerShape(22.dp),
+                        intensity = glassIntensity,
+                        active = wakeRunning,
+                        elevation = 6.dp
+                    )
+                    .clickable { onToggleWake() }
+                    .padding(horizontal = 9.dp, vertical = 7.dp)
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .graphicsLayer { alpha = if (wakeRunning) dotPulse else 0.45f }
+                            .clip(CircleShape)
+                            .background(if (wakeRunning) DeepXColors.EmeraldLive else DeepXColors.InkDim)
+                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text(
+                        text = "Wake",
+                        color = if (wakeRunning) DeepXColors.EmeraldLive else DeepXColors.InkSoft,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+
             val bankTint by animateColorAsState(
                 targetValue = if (pausedForBanking) DeepXColors.AmberShield else DeepXColors.InkSoft,
                 label = "bankTint"
@@ -670,23 +720,14 @@ private fun TopCockpitBar(
                         elevation = 6.dp
                     )
                     .clickable { onToggleBank() }
-                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                    .padding(horizontal = 9.dp, vertical = 7.dp)
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = DeepXIcons.Shield,
-                        contentDescription = "Banking shield",
-                        tint = bankTint,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = if (pausedForBanking) "Paused" else "Bank",
-                        color = bankTint,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-                }
+                Icon(
+                    imageVector = DeepXIcons.Shield,
+                    contentDescription = if (pausedForBanking) "Bank Paused" else "Bank Shield",
+                    tint = bankTint,
+                    modifier = Modifier.size(14.dp)
+                )
             }
 
             Box(
@@ -698,7 +739,7 @@ private fun TopCockpitBar(
                         elevation = 6.dp
                     )
                     .clickable { onToggleLive() }
-                    .padding(horizontal = 11.dp, vertical = 7.dp)
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
