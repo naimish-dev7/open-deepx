@@ -1,5 +1,7 @@
 package com.naimish.opendeepx.voice
 
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
@@ -20,16 +22,19 @@ import com.naimish.opendeepx.model.VoiceHudState
 import kotlin.math.roundToInt
 
 /**
- * Draggable dark-cockpit floating HUD pill displaying Listening / Thinking / Speaking /
- * Bank-Paused state plus an instant persistent STOP kill-switch button.
+ * Draggable obsidian glass floating mini-orb HUD pill shown over other apps.
+ * Displays a pulsing glowing reactor dot, Listening/Thinking/Speaking shimmer,
+ * and a crisp Coral (#FB7185) STOP button.
  */
 class FloatingHudManager(private val context: Context) {
 
     private val wm = context.getSystemService(Context.WINDOW_SERVICE) as WindowManager
     private val mainHandler = Handler(Looper.getMainLooper())
     private var rootView: LinearLayout? = null
-    private var dotView: View? = null
+    private var dotHalo: View? = null
+    private var dotCore: View? = null
     private var statusText: TextView? = null
+    private var pulseAnim: ObjectAnimator? = null
     private var params: WindowManager.LayoutParams? = null
     private var attached = false
 
@@ -43,41 +48,56 @@ class FloatingHudManager(private val context: Context) {
             val container = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(12), dp(8), dp(8), dp(8))
+                setPadding(dp(10), dp(7), dp(7), dp(7))
+                elevation = dp(10).toFloat()
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(24).toFloat()
-                    setColor(Color.parseColor("#E60B1220"))
-                    setStroke(dp(1), Color.parseColor("#6638BDF8"))
+                    cornerRadius = dp(28).toFloat()
+                    setColor(Color.parseColor("#EC0C1424"))
+                    setStroke(dp(1), Color.parseColor("#29FFFFFF"))
                 }
             }
 
-            val dot = View(context).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply {
+            // Mini glowing reactor orb badge
+            val orbFrame = android.widget.FrameLayout(context).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(24), dp(24)).apply {
                     marginEnd = dp(8)
                 }
+            }
+            val halo = View(context).apply {
+                layoutParams = android.widget.FrameLayout.LayoutParams(dp(24), dp(24), Gravity.CENTER)
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(Color.parseColor("#38BDF8"))
+                    setColor(Color.parseColor("#4422D3EE"))
                 }
             }
+            val core = View(context).apply {
+                layoutParams = android.widget.FrameLayout.LayoutParams(dp(10), dp(10), Gravity.CENTER)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#22D3EE"))
+                }
+            }
+            orbFrame.addView(halo)
+            orbFrame.addView(core)
 
             val label = TextView(context).apply {
-                text = "Deepx · Listening"
-                setTextColor(Color.parseColor("#E6F4FF"))
+                text = "Listening..."
+                setTextColor(Color.parseColor("#F1F5F9"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
                 setPadding(0, 0, dp(10), 0)
             }
 
             val stopBtn = TextView(context).apply {
                 text = "STOP"
-                setTextColor(Color.parseColor("#FFFFFF"))
+                setTextColor(Color.parseColor("#050811"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-                setPadding(dp(10), dp(5), dp(10), dp(5))
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setPadding(dp(11), dp(5), dp(11), dp(5))
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.RECTANGLE
-                    cornerRadius = dp(14).toFloat()
-                    setColor(Color.parseColor("#DC2626"))
+                    cornerRadius = dp(18).toFloat()
+                    setColor(Color.parseColor("#FB7185"))
                 }
                 setOnClickListener {
                     AgentStateHub.setStopKillSwitch(true)
@@ -85,7 +105,7 @@ class FloatingHudManager(private val context: Context) {
                 }
             }
 
-            container.addView(dot)
+            container.addView(orbFrame)
             container.addView(label)
             container.addView(stopBtn)
 
@@ -124,11 +144,20 @@ class FloatingHudManager(private val context: Context) {
                 }
             }
 
+            val anim = ObjectAnimator.ofFloat(halo, View.ALPHA, 0.3f, 1.0f).apply {
+                duration = 950L
+                repeatCount = ValueAnimator.INFINITE
+                repeatMode = ValueAnimator.REVERSE
+                start()
+            }
+
             runCatching {
                 wm.addView(container, lp)
                 rootView = container
-                dotView = dot
+                dotHalo = halo
+                dotCore = core
                 statusText = label
+                pulseAnim = anim
                 params = lp
                 attached = true
             }
@@ -137,27 +166,32 @@ class FloatingHudManager(private val context: Context) {
 
     fun update(state: VoiceHudState, note: String) {
         mainHandler.post {
-            val dotColor = when (state) {
+            val coreHex = when (state) {
                 VoiceHudState.LISTENING -> "#22D3EE"
-                VoiceHudState.THINKING -> "#FBBF24"
-                VoiceHudState.SPEAKING -> "#34D399"
+                VoiceHudState.THINKING -> "#3B82F6"
+                VoiceHudState.SPEAKING -> "#10B981"
                 VoiceHudState.PAUSED -> "#F59E0B"
-                VoiceHudState.ERROR -> "#F87171"
+                VoiceHudState.ERROR -> "#FB7185"
                 VoiceHudState.IDLE -> "#94A3B8"
             }
-            (dotView?.background as? GradientDrawable)?.setColor(Color.parseColor(dotColor))
+            val haloHex = coreHex.replace("#", "#44")
+            (dotCore?.background as? GradientDrawable)?.setColor(Color.parseColor(coreHex))
+            (dotHalo?.background as? GradientDrawable)?.setColor(Color.parseColor(haloHex))
             statusText?.text = note.take(26)
         }
     }
 
     fun hide() {
         mainHandler.post {
+            pulseAnim?.cancel()
+            pulseAnim = null
             val v = rootView
             if (v != null) {
                 runCatching { if (v.isAttachedToWindow) wm.removeView(v) }
             }
             rootView = null
-            dotView = null
+            dotHalo = null
+            dotCore = null
             statusText = null
             params = null
             attached = false

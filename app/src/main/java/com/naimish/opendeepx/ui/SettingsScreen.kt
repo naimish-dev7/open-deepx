@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,18 +17,23 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -44,6 +50,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
@@ -106,58 +113,81 @@ fun SettingsScreen(
     val accOk = OpenDeepXAccessibilityService.instance != null
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        item { Spacer(Modifier.height(4.dp)) }
-
-        // 1. ANDROID 13+ SIDELOAD PERMISSION SETUP CHECKLIST
+        // 1. Header identity badge
         item {
-            SectionCard(title = "PERMISSION SETUP (ANDROID 13+)") {
-                PermissionRow("1. Microphone", micOk) { onRequestMicPermission() }
-                PermissionRow("2. Display over other apps", overlayOk) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OpenDeepXMark(size = 28.dp)
+                Spacer(Modifier.width(10.dp))
+                Column {
+                    Text("Cockpit Settings", style = MaterialTheme.typography.titleMedium)
+                    Text("Pure Kotlin · Side-by-side safe", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        }
+
+        // 2. Permissions Checklist (Android 13+ sideload flow)
+        item {
+            SettingsGroupCard(title = "Permissions", subtitle = "Required for live voice and screen control") {
+                PermissionRow("Microphone", micOk) { onRequestMicPermission() }
+                PermissionRow("Display over other apps", overlayOk) {
                     context.startActivity(
                         Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:${context.packageName}"))
                     )
                 }
-                PermissionRow("3. Allow restricted settings (App Info)", true, actionLabel = "OPEN") {
+                PermissionRow("Allow restricted settings (App Info)", false, actionLabel = "Open") {
                     context.startActivity(
                         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${context.packageName}"))
                     )
                 }
-                PermissionRow("4. Accessibility Screen Control", accOk) {
+                PermissionRow("Accessibility Screen Control", accOk) {
                     context.startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 }
             }
         }
 
-        // 2. MCP / CONNECT TO AGY CARD (PURE KOTLIN LOOPBACK SERVER + CLIENT)
+        // 3. MCP / Connect to agy card
         item {
             val port = mcpPortText.toIntOrNull()?.coerceIn(1024, 65535) ?: prefs.mcpServerPort
             val endpoint = "http://127.0.0.1:$port/mcp"
             val agyCmd = "agy mcp add --type http --header \"Authorization: Bearer $mcpToken\" open-deepx $endpoint"
 
-            SectionCard(title = "MCP / CONNECT TO AGY") {
+            SettingsGroupCard(title = "MCP / Connect to agy", subtitle = "Loopback-only HTTP/SSE · Bearer protected") {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(
-                            text = if (mcpRunning) "● SERVER ONLINE (127.0.0.1:$port)" else "○ SERVER STOPPED",
-                            color = if (mcpRunning) DeepXColors.Emerald else DeepXColors.InkSoft,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (mcpRunning) DeepXColors.EmeraldDim else DeepXColors.SurfaceElevated,
+                        border = BorderStroke(
+                            0.75.dp,
+                            if (mcpRunning) DeepXColors.EmeraldLive.copy(alpha = 0.5f) else DeepXColors.Hairline
                         )
-                        Text(
-                            "Loopback-only HTTP/SSE · Bearer required",
-                            color = DeepXColors.InkDim,
-                            fontSize = 10.sp
-                        )
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (mcpRunning) DeepXColors.EmeraldLive else DeepXColors.InkDim)
+                            )
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = "127.0.0.1:$port",
+                                color = if (mcpRunning) DeepXColors.EmeraldLive else DeepXColors.InkSoft,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                     Switch(
                         checked = mcpRunning,
@@ -172,85 +202,100 @@ fun SettingsScreen(
                             }
                         },
                         colors = SwitchDefaults.colors(
-                            checkedThumbColor = DeepXColors.Bg,
-                            checkedTrackColor = DeepXColors.Emerald
+                            checkedThumbColor = DeepXColors.BgTop,
+                            checkedTrackColor = DeepXColors.EmeraldLive
                         )
                     )
                 }
 
-                Spacer(Modifier.height(8.dp))
-                FieldBox("Loopback Port", mcpPortText) { v ->
+                Spacer(Modifier.height(10.dp))
+                FieldBox("Loopback Port", mcpPortText, mono = true) { v ->
                     mcpPortText = v.filter { it.isDigit() }.take(5)
                     mcpPortText.toIntOrNull()?.let { prefs.mcpServerPort = it }
                 }
-
-                Spacer(Modifier.height(6.dp))
-                Text("Endpoint: $endpoint", color = DeepXColors.Cyan, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
-
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Bearer Token: ${if (showToken) mcpToken else "•".repeat(20)}",
-                    color = DeepXColors.Ink,
+                    text = endpoint,
+                    color = DeepXColors.PrimaryCyan,
                     fontFamily = FontFamily.Monospace,
-                    fontSize = 10.sp
+                    fontSize = 10.5.sp
                 )
                 Spacer(Modifier.height(6.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SmallChipButton(if (showToken) "HIDE" else "SHOW") { showToken = !showToken }
-                    SmallChipButton("COPY TOKEN") { copyText("MCP Bearer Token", mcpToken) }
-                    SmallChipButton("REGEN") {
+                Text(
+                    text = "Token: ${if (showToken) mcpToken else "•".repeat(18)}",
+                    color = DeepXColors.InkSoft,
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.5.sp
+                )
+                Spacer(Modifier.height(8.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TonalChip(if (showToken) "Hide" else "Show") { showToken = !showToken }
+                    TonalChip("Copy") { copyText("MCP Bearer Token", mcpToken) }
+                    TonalChip("Regenerate") {
                         mcpToken = prefs.regenerateMcpToken()
                         Toast.makeText(context, "Token regenerated", Toast.LENGTH_SHORT).show()
                     }
                 }
-
                 Spacer(Modifier.height(10.dp))
                 Button(
-                    onClick = { copyText("agy MCP Command", agyCmd) },
-                    colors = ButtonDefaults.buttonColors(containerColor = DeepXColors.Cyan, contentColor = DeepXColors.Bg),
+                    onClick = { copyText("agy MCP Config", agyCmd) },
+                    shape = RoundedCornerShape(14.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DeepXColors.PrimaryCyan,
+                        contentColor = Color(0xFF04101C)
+                    ),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("COPY AGY MCP CONFIG", fontSize = 11.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold)
+                    Text("Copy agy Config", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 }
 
-                // Live activity log (tool name, timestamp, Allowed/Blocked/Needs Confirm)
-                Spacer(Modifier.height(10.dp))
-                Text("LIVE MCP ACTIVITY", color = DeepXColors.InkSoft, fontFamily = FontFamily.Monospace, fontSize = 9.sp)
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(12.dp))
+                Text("Live Activity", style = MaterialTheme.typography.labelSmall, color = DeepXColors.InkSoft)
+                Spacer(Modifier.height(6.dp))
                 if (mcpLogs.isEmpty()) {
-                    Text("No tool calls yet.", color = DeepXColors.InkDim, fontSize = 10.sp)
+                    Text("No MCP tool calls yet.", color = DeepXColors.InkDim, fontSize = 11.sp)
                 } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         mcpLogs.take(6).forEach { entry ->
                             val c = when (entry.status) {
-                                "Allowed" -> DeepXColors.Emerald
-                                "Blocked", "Error" -> DeepXColors.Danger
-                                else -> DeepXColors.Amber
+                                "Allowed" -> DeepXColors.EmeraldLive
+                                "Blocked", "Error" -> DeepXColors.CoralStop
+                                else -> DeepXColors.AmberShield
                             }
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(DeepXColors.Bg, RoundedCornerShape(6.dp))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(DeepXColors.BgMid)
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text("${entry.timestamp} ${entry.tool}", color = DeepXColors.Ink, fontFamily = FontFamily.Monospace, fontSize = 9.sp)
-                                Text(entry.status, color = c, fontFamily = FontFamily.Monospace, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    "${entry.timestamp}  ${entry.tool}",
+                                    color = DeepXColors.Ink,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 10.sp
+                                )
+                                Text(
+                                    entry.status,
+                                    color = c,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             }
                         }
                     }
                 }
 
-                // Outbound External MCP Client
-                Spacer(Modifier.height(12.dp))
-                Text("EXTERNAL MCP CLIENT (OUTBOUND)", color = DeepXColors.InkSoft, fontFamily = FontFamily.Monospace, fontSize = 9.sp)
-                Spacer(Modifier.height(4.dp))
-                FieldBox("External MCP URL (http://...)", externalMcpUrl) {
+                Spacer(Modifier.height(14.dp))
+                Text("External MCP Client", style = MaterialTheme.typography.labelSmall, color = DeepXColors.InkSoft)
+                Spacer(Modifier.height(6.dp))
+                FieldBox("External MCP URL", externalMcpUrl, mono = true) {
                     externalMcpUrl = it
                     prefs.externalMcpUrl = it
                 }
-                Spacer(Modifier.height(6.dp))
-                FieldBox("External Bearer Token (optional)", externalMcpToken) {
+                Spacer(Modifier.height(8.dp))
+                FieldBox("Bearer Token (optional)", externalMcpToken) {
                     externalMcpToken = it
                     prefs.externalMcpToken = it
                 }
@@ -263,81 +308,94 @@ fun SettingsScreen(
                             externalTestStatus = r.summary
                         }
                     },
-                    border = BorderStroke(1.dp, DeepXColors.HairlineBright),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(0.75.dp, DeepXColors.HairlineActive),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("TEST CONNECTION", color = DeepXColors.Cyan, fontFamily = FontFamily.Monospace, fontSize = 11.sp)
+                    Text("Test Connection", color = DeepXColors.PrimaryCyan, fontSize = 12.5.sp)
                 }
                 if (externalTestStatus.isNotBlank()) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(externalTestStatus, color = DeepXColors.InkSoft, fontSize = 10.sp)
+                    Spacer(Modifier.height(5.dp))
+                    Text(externalTestStatus, color = DeepXColors.InkSoft, fontSize = 11.sp)
                 }
             }
         }
 
-        // 3. 5-OPTION "CONNECT AN AI" SCREEN (OpenPhoneUse style)
+        // 4. Connect an AI (5 crisp provider cards with colored status dots)
         item {
-            SectionCard(title = "CONNECT AN AI (5 PROVIDERS)") {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            SettingsGroupCard(title = "Connect an AI", subtitle = "Choose your primary model or local server") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     ProviderType.entries.forEach { p ->
                         val active = p == activeProvider
+                        val dot = providerDotColor(p)
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = if (active) DeepXColors.CyanDim else DeepXColors.Bg,
-                            border = BorderStroke(1.dp, if (active) DeepXColors.Cyan else DeepXColors.Hairline),
+                            shape = RoundedCornerShape(16.dp),
+                            color = if (active) DeepXColors.SurfaceElevated else DeepXColors.BgMid,
+                            border = BorderStroke(
+                                width = if (active) 1.dp else 0.75.dp,
+                                color = if (active) DeepXColors.HairlineActive else DeepXColors.Hairline
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .clickable { onProviderChanged(p) }
                         ) {
                             Row(
-                                modifier = Modifier.padding(10.dp),
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Column {
-                                    Text(p.label, color = DeepXColors.Ink, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                                    Text(p.subtitle, color = DeepXColors.InkSoft, fontSize = 10.sp)
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(9.dp)
+                                            .clip(CircleShape)
+                                            .background(dot)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                    Column {
+                                        Text(p.label, style = MaterialTheme.typography.titleSmall)
+                                        Text(p.subtitle, style = MaterialTheme.typography.bodySmall, fontSize = 11.sp)
+                                    }
                                 }
                                 Text(
-                                    if (active) "ACTIVE" else "USE",
-                                    color = if (active) DeepXColors.Cyan else DeepXColors.InkDim,
-                                    fontFamily = FontFamily.Monospace,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.Bold
+                                    if (active) "Active" else "Select",
+                                    color = if (active) DeepXColors.PrimaryCyan else DeepXColors.InkDim,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
                     }
                 }
 
-                Spacer(Modifier.height(10.dp))
-                FieldBox("Gemini API Key (blank by default)", geminiKey) { geminiKey = it; prefs.geminiApiKey = it }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(12.dp))
+                FieldBox("Gemini API Key", geminiKey) { geminiKey = it; prefs.geminiApiKey = it }
+                Spacer(Modifier.height(8.dp))
                 FieldBox("OpenAI API Key", openAiKey) { openAiKey = it; prefs.openAiKey = it }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 FieldBox("Anthropic API Key", anthropicKey) { anthropicKey = it; prefs.anthropicKey = it }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
                 FieldBox("xAI Grok API Key", xaiKey) { xaiKey = it; prefs.xaiKey = it }
-                Spacer(Modifier.height(6.dp))
-                FieldBox("Custom Base URL (OpenRouter/Groq/Local)", customBaseUrl) { customBaseUrl = it; prefs.customBaseUrl = it }
-                Spacer(Modifier.height(6.dp))
-                FieldBox("Custom Model ID", customModelId) { customModelId = it; prefs.customModelId = it }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
+                FieldBox("Custom Base URL (OpenRouter / Groq / Local)", customBaseUrl, mono = true) { customBaseUrl = it; prefs.customBaseUrl = it }
+                Spacer(Modifier.height(8.dp))
+                FieldBox("Custom Model ID", customModelId, mono = true) { customModelId = it; prefs.customModelId = it }
+                Spacer(Modifier.height(8.dp))
                 FieldBox("Custom API Key", customApiKey) { customApiKey = it; prefs.customApiKey = it }
             }
         }
 
-        // 4. DEEPX LIVE VOICE SETTINGS (editable model/endpoint, 30 voice slots, languages)
+        // 5. Voice & Persona
         item {
-            SectionCard(title = "DEEPX LIVE VOICE & LANGUAGE") {
+            SettingsGroupCard(title = "Voice & Persona", subtitle = "30 Gemini voices & dynamic language switching") {
                 FieldBox("Assistant Nickname", assistantName) { assistantName = it; prefs.assistantName = it }
-                Spacer(Modifier.height(6.dp))
-                FieldBox("Live Model ID (editable)", liveModelId) { liveModelId = it; prefs.liveModelId = it }
-                Spacer(Modifier.height(6.dp))
-                FieldBox("Live WebSocket Endpoint URL", liveEndpoint) { liveEndpoint = it; prefs.liveEndpointUrl = it }
-                Spacer(Modifier.height(6.dp))
-                FieldBox("Voice Name (30 Gemini slots)", voiceName) { voiceName = it; prefs.voiceName = it }
-                Spacer(Modifier.height(6.dp))
+                Spacer(Modifier.height(8.dp))
+                FieldBox("Live Model ID", liveModelId, mono = true) { liveModelId = it; prefs.liveModelId = it }
+                Spacer(Modifier.height(8.dp))
+                FieldBox("Live WebSocket Endpoint", liveEndpoint, mono = true) { liveEndpoint = it; prefs.liveEndpointUrl = it }
+                Spacer(Modifier.height(8.dp))
+                FieldBox("Voice Slot", voiceName) { voiceName = it; prefs.voiceName = it }
+                Spacer(Modifier.height(8.dp))
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -345,21 +403,26 @@ fun SettingsScreen(
                     AgentPrefs.GEMINI_VOICES.forEach { v ->
                         val sel = v.equals(voiceName, ignoreCase = true)
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (sel) DeepXColors.CyanDim else DeepXColors.Bg,
-                            border = BorderStroke(1.dp, if (sel) DeepXColors.Cyan else DeepXColors.Hairline),
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (sel) DeepXColors.CyanDim else DeepXColors.BgMid,
+                            border = BorderStroke(0.75.dp, if (sel) DeepXColors.HairlineActive else DeepXColors.Hairline),
                             modifier = Modifier.clickable {
                                 voiceName = v
                                 prefs.voiceName = v
                             }
                         ) {
-                            Text(v, color = if (sel) DeepXColors.Cyan else DeepXColors.InkSoft, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+                            Text(
+                                v,
+                                color = if (sel) DeepXColors.PrimaryCyan else DeepXColors.InkSoft,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
                         }
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                Text("LANGUAGE PROFILE", color = DeepXColors.InkSoft, fontFamily = FontFamily.Monospace, fontSize = 9.sp)
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(10.dp))
+                Text("Language Profile", style = MaterialTheme.typography.labelSmall, color = DeepXColors.InkSoft)
+                Spacer(Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -367,99 +430,144 @@ fun SettingsScreen(
                     AgentPrefs.LANGUAGE_PROFILES.forEach { lp ->
                         val sel = lp == languageProfile
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (sel) DeepXColors.EmeraldDim else DeepXColors.Bg,
-                            border = BorderStroke(1.dp, if (sel) DeepXColors.Emerald else DeepXColors.Hairline),
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (sel) DeepXColors.EmeraldDim else DeepXColors.BgMid,
+                            border = BorderStroke(0.75.dp, if (sel) DeepXColors.EmeraldLive.copy(alpha = 0.5f) else DeepXColors.Hairline),
                             modifier = Modifier.clickable {
                                 languageProfile = lp
                                 prefs.languageProfile = lp
                             }
                         ) {
-                            Text(lp, color = if (sel) DeepXColors.Emerald else DeepXColors.InkSoft, fontSize = 10.sp, modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp))
+                            Text(
+                                lp,
+                                color = if (sel) DeepXColors.EmeraldLive else DeepXColors.InkSoft,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
                         }
                     }
                 }
             }
         }
-
-        item { Spacer(Modifier.height(14.dp)) }
     }
 }
 
 @Composable
-private fun SectionCard(title: String, content: @Composable () -> Unit) {
+private fun SettingsGroupCard(
+    title: String,
+    subtitle: String,
+    content: @Composable () -> Unit
+) {
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = DeepXColors.Surface,
-        border = BorderStroke(1.dp, DeepXColors.Hairline),
+        shape = RoundedCornerShape(22.dp),
+        color = DeepXColors.SurfaceCard,
+        border = BorderStroke(0.75.dp, DeepXColors.Hairline),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Text(
-                title,
-                color = DeepXColors.Cyan,
-                fontFamily = FontFamily.Monospace,
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold
-            )
-            Spacer(Modifier.height(10.dp))
+        Column(modifier = Modifier.padding(16.dp)) {
+            Text(title, style = MaterialTheme.typography.titleMedium)
+            Spacer(Modifier.height(2.dp))
+            Text(subtitle, style = MaterialTheme.typography.bodySmall)
+            Spacer(Modifier.height(12.dp))
             content()
         }
     }
 }
 
 @Composable
-private fun PermissionRow(label: String, granted: Boolean, actionLabel: String = "GRANT", onClick: () -> Unit) {
+private fun PermissionRow(
+    label: String,
+    granted: Boolean,
+    actionLabel: String = "Grant",
+    onClick: () -> Unit
+) {
+    val tint by animateColorAsState(
+        targetValue = if (granted) DeepXColors.EmeraldLive else DeepXColors.InkDim,
+        label = "permTint"
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
+            .padding(vertical = 5.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(
-            text = "${if (granted) "●" else "○"} $label",
-            color = if (granted) DeepXColors.Emerald else DeepXColors.Ink,
-            fontSize = 12.sp,
-            modifier = Modifier.weight(1f)
-        )
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .background(if (granted) DeepXColors.EmeraldDim else DeepXColors.SurfaceElevated)
+            ) {
+                if (granted) {
+                    Icon(
+                        imageVector = DeepXIcons.Check,
+                        contentDescription = "Granted",
+                        tint = tint,
+                        modifier = Modifier.size(13.dp)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(tint)
+                    )
+                }
+            }
+            Spacer(Modifier.width(10.dp))
+            Text(label, style = MaterialTheme.typography.bodyMedium, fontSize = 13.sp)
+        }
         Spacer(Modifier.width(8.dp))
-        SmallChipButton(if (granted && actionLabel == "GRANT") "OK" else actionLabel, onClick)
+        TonalChip(if (granted && actionLabel == "Grant") "Ready" else actionLabel, onClick)
     }
 }
 
 @Composable
-private fun SmallChipButton(label: String, onClick: () -> Unit) {
+private fun TonalChip(label: String, onClick: () -> Unit) {
     Surface(
-        shape = RoundedCornerShape(8.dp),
-        color = DeepXColors.SurfaceAlt,
-        border = BorderStroke(1.dp, DeepXColors.HairlineBright),
+        shape = RoundedCornerShape(12.dp),
+        color = DeepXColors.SurfaceElevated,
+        border = BorderStroke(0.75.dp, DeepXColors.Hairline),
         modifier = Modifier.clickable { onClick() }
     ) {
         Text(
             label,
-            color = DeepXColors.Cyan,
-            fontFamily = FontFamily.Monospace,
-            fontSize = 9.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+            color = DeepXColors.PrimaryCyan,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
         )
     }
 }
 
 @Composable
-private fun FieldBox(label: String, value: String, onValueChange: (String) -> Unit) {
+private fun FieldBox(
+    label: String,
+    value: String,
+    mono: Boolean = false,
+    onValueChange: (String) -> Unit
+) {
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
-        label = { Text(label, fontSize = 10.sp, color = DeepXColors.InkSoft) },
+        label = { Text(label, fontSize = 11.sp, color = DeepXColors.InkSoft) },
         singleLine = true,
+        shape = RoundedCornerShape(14.dp),
+        textStyle = androidx.compose.ui.text.TextStyle(
+            color = DeepXColors.Ink,
+            fontSize = 13.sp,
+            fontFamily = if (mono) FontFamily.Monospace else FontFamily.SansSerif
+        ),
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = DeepXColors.Cyan,
+            focusedBorderColor = DeepXColors.PrimaryCyan.copy(alpha = 0.65f),
             unfocusedBorderColor = DeepXColors.Hairline,
+            focusedContainerColor = DeepXColors.BgMid,
+            unfocusedContainerColor = DeepXColors.BgMid,
             focusedTextColor = DeepXColors.Ink,
             unfocusedTextColor = DeepXColors.Ink,
-            cursorColor = DeepXColors.Cyan
+            cursorColor = DeepXColors.PrimaryCyan
         ),
         modifier = Modifier.fillMaxWidth()
     )

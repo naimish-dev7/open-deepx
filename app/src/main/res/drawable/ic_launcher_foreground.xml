@@ -1,0 +1,59 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Strictly padded inside the 66x66dp adaptive-icon safe zone (x,y in 21..87) -->
+    <!-- Outer reactor ring -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M54,28 A26,26 0 1,1 53.99,28"
+        android:strokeAlpha="0.42"
+        android:strokeColor="#38BDF8"
+        android:strokeWidth="1.6" />
+
+    <!-- Segmented orbital brackets -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M34,36 A27,27 0 0,1 74,36"
+        android:strokeColor="#22D3EE"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M74,72 A27,27 0 0,1 34,72"
+        android:strokeColor="#38BDF8"
+        android:strokeLineCap="round"
+        android:strokeWidth="2.4" />
+
+    <!-- Sharp futuristic reactor "X" core blades -->
+    <path
+        android:fillColor="#22D3EE"
+        android:pathData="M37,37 L44.5,37 L54,48.6 L63.5,37 L71,37 L58.4,54 L71,71 L63.5,71 L54,59.4 L44.5,71 L37,71 L49.6,54 Z" />
+
+    <!-- Crisp luminous inner highlight chevrons -->
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M40.5,39.5 L54,54 L67.5,39.5"
+        android:strokeColor="#F8FAFC"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.1" />
+    <path
+        android:fillColor="@android:color/transparent"
+        android:pathData="M40.5,68.5 L54,54 L67.5,68.5"
+        android:strokeAlpha="0.88"
+        android:strokeColor="#38BDF8"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:strokeWidth="1.8" />
+
+    <!-- Reactor center jewel -->
+    <path
+        android:fillColor="#050811"
+        android:pathData="M54,48.5 L59.5,54 L54,59.5 L48.5,54 Z" />
+    <path
+        android:fillColor="#F8FAFC"
+        android:pathData="M54,50.8 L57.2,54 L54,57.2 L50.8,54 Z" />
+</vector>
