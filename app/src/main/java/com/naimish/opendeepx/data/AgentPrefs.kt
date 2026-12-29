@@ -17,12 +17,6 @@ class AgentPrefs(context: Context) {
 
     private val sp: SharedPreferences = createSecurePrefs(context)
 
-    init {
-        if (mcpBearerToken.isBlank()) {
-            mcpBearerToken = generateSecureToken()
-        }
-    }
-
     private fun createSecurePrefs(context: Context): SharedPreferences {
         return try {
             val masterKey = MasterKey.Builder(context)
@@ -111,6 +105,12 @@ class AgentPrefs(context: Context) {
     var mcpBearerToken: String
         get() = sp.getString("mcp_bearer_token", "") ?: ""
         set(value) = sp.edit().putString("mcp_bearer_token", value.trim()).apply()
+
+    init {
+        if (mcpBearerToken.isBlank()) {
+            mcpBearerToken = generateSecureToken()
+        }
+    }
 
     // Outbound MCP Client (OpenDeepX -> external MCP / agy bridge)
     var externalMcpUrl: String
