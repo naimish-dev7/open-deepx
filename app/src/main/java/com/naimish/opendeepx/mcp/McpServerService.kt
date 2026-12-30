@@ -13,6 +13,8 @@ import com.naimish.opendeepx.model.AgentStateHub
 import com.naimish.opendeepx.model.VoiceHudState
 import com.naimish.opendeepx.security.SafetyGuard
 import com.naimish.opendeepx.ui.MainActivity
+import com.naimish.opendeepx.ui.visual.AgentVisualHub
+import com.naimish.opendeepx.ui.visual.AgentVisualMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -31,7 +33,7 @@ import java.nio.charset.StandardCharsets
 
 /**
  * Pure-Kotlin HTTP/1.1 + SSE / Streamable HTTP MCP Server bound STRICTLY to 127.0.0.1.
- * Avoids Ktor/Netty bloat and requires Authorization: Bearer <token> on every request.
+ * Exposes all 18 Super Screen Control tools and 2 resources with Bearer auth (HTTP 401).
  */
 class McpServerService : Service() {
 
@@ -56,7 +58,6 @@ class McpServerService : Service() {
     private fun startServer(port: Int) {
         scope.launch {
             try {
-                // STRICT LOOPBACK ONLY — NEVER bind to 0.0.0.0
                 val ss = ServerSocket(port, 32, InetAddress.getByName("127.0.0.1"))
                 serverSocket = ss
                 AgentStateHub.setMcpRunning(true)
@@ -85,8 +86,7 @@ class McpServerService : Service() {
             val out = s.getOutputStream()
 
             val headerBytes = readUntilHeaderEnd(input) ?: return
-            val headerText = headerBytes.toString(StandardCharsets.ISO_8859_1)
-            val lines = headerText.split("\r\n")
+            val lines = headerBytes.toString(StandardCharsets.ISO_8859_1).split("\r\n")
             if (lines.isEmpty()) return
 
             val requestParts = lines[0].split(" ")
@@ -98,25 +98,20 @@ class McpServerService : Service() {
             for (i in 1 until lines.size) {
                 val idx = lines[i].indexOf(':')
                 if (idx > 0) {
-                    headers[lines[i].substring(0, idx).trim().lowercase()] =
-                        lines[i].substring(idx + 1).trim()
+                    headers[lines[i].substring(0, idx).trim().lowercase()] = lines[i].substring(idx + 1).trim()
                 }
             }
 
-            // Strict Bearer token check on EVERY request
             val expectedToken = OpenDeepXApp.instance.prefs.mcpBearerToken
             val auth = headers["authorization"].orEmpty()
-            val validAuth = expectedToken.isNotBlank() && auth == "Bearer $expectedToken"
-            if (!validAuth) {
-                AgentStateHub.addMcpLog("$method $path", "Blocked", "401 Unauthorized (invalid bearer token)")
+            if (expectedToken.isBlank() || auth != "Bearer $expectedToken") {
+                AgentStateHub.addMcpLog("$method $path", "Blocked", "401 Unauthorized")
                 writeJson(out, 401, "Unauthorized", JSONObject().put("error", "Unauthorized"))
                 return
             }
 
             when {
-                method == "GET" && path == "/sse" -> {
-                    serveSse(s, out)
-                }
+                method == "GET" && path == "/sse" -> serveSse(s, out)
                 method == "POST" && path == "/mcp" -> {
                     val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, 512_000) ?: 0
                     val body = readExactBytes(input, contentLength).toString(StandardCharsets.UTF_8)
@@ -125,9 +120,7 @@ class McpServerService : Service() {
                 method == "GET" && path == "/health" -> {
                     writeJson(out, 200, "OK", JSONObject().put("status", "ok").put("server", McpProtocol.SERVER_NAME))
                 }
-                else -> {
-                    writeJson(out, 404, "Not Found", JSONObject().put("error", "Not found"))
-                }
+                else -> writeJson(out, 404, "Not Found", JSONObject().put("error", "Not found"))
             }
         }
     }
@@ -135,13 +128,7 @@ class McpServerService : Service() {
     private fun serveSse(socket: Socket, out: OutputStream) {
         socket.soTimeout = 0
         val port = OpenDeepXApp.instance.prefs.mcpServerPort
-        val hdr = buildString {
-            append("HTTP/1.1 200 OK\r\n")
-            append("Content-Type: text/event-stream\r\n")
-            append("Cache-Control: no-cache\r\n")
-            append("Connection: keep-alive\r\n\r\n")
-            append("event: endpoint\ndata: http://127.0.0.1:$port/mcp\n\n")
-        }
+        val hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\nevent: endpoint\ndata: http://127.0.0.1:$port/mcp\n\n"
         out.write(hdr.toByteArray(StandardCharsets.UTF_8))
         out.flush()
         try {
@@ -150,9 +137,7 @@ class McpServerService : Service() {
                 out.write(": ping\n\n".toByteArray(StandardCharsets.UTF_8))
                 out.flush()
             }
-        } catch (_: Exception) {
-            // Client closed stream
-        }
+        } catch (_: Exception) { }
     }
 
     private fun handleMcpPost(out: OutputStream, rawBody: String) {
@@ -169,42 +154,41 @@ class McpServerService : Service() {
             return
         }
 
-        val response: JSONObject = when (req.method) {
+        val response = when (req.method) {
             "initialize" -> {
-                val clientVer = req.params.optString("protocolVersion", McpProtocol.DEFAULT_PROTOCOL_VERSION)
-                AgentStateHub.addMcpLog("initialize", "Allowed", "Protocol $clientVer")
-                McpProtocol.okResponse(req.id, McpProtocol.initializeResult(clientVer))
+                val ver = req.params.optString("protocolVersion", McpProtocol.DEFAULT_PROTOCOL_VERSION)
+                AgentStateHub.addMcpLog("initialize", "Allowed", "Protocol $ver")
+                McpProtocol.okResponse(req.id, McpProtocol.initializeResult(ver))
             }
             "ping" -> McpProtocol.okResponse(req.id, JSONObject())
             "tools/list" -> {
-                AgentStateHub.addMcpLog("tools/list", "Allowed", "Listed 12 tools")
+                AgentStateHub.addMcpLog("tools/list", "Allowed", "Listed 18 tools")
                 McpProtocol.okResponse(req.id, McpProtocol.toolsListResult())
             }
             "tools/call" -> {
-                val toolName = req.params.optString("name", "")
+                val name = req.params.optString("name", "")
                 val args = req.params.optJSONObject("arguments") ?: JSONObject()
-                McpProtocol.okResponse(req.id, dispatchTool(toolName, args))
+                McpProtocol.okResponse(req.id, dispatchTool(name, args))
             }
-            "resources/list" -> {
-                McpProtocol.okResponse(req.id, McpProtocol.resourcesListResult())
-            }
+            "resources/list" -> McpProtocol.okResponse(req.id, McpProtocol.resourcesListResult())
             "resources/read" -> {
                 val uri = req.params.optString("uri", "")
-                if (uri == McpProtocol.SCREEN_RESOURCE_URI) {
-                    val result = readScreenSafe()
-                    AgentStateHub.addMcpLog("resources/read", if (result.first) "Blocked" else "Allowed", uri)
-                    if (result.first) {
-                        McpProtocol.errorResponse(req.id, -32001, result.second)
-                    } else {
-                        McpProtocol.okResponse(req.id, McpProtocol.resourceReadResult(uri, result.second))
+                when (uri) {
+                    McpProtocol.SCREEN_RESOURCE_URI -> {
+                        val (blocked, text) = readScreenSafe()
+                        AgentStateHub.addMcpLog("resources/read", if (blocked) "Blocked" else "Allowed", uri)
+                        if (blocked) McpProtocol.errorResponse(req.id, -32001, text)
+                        else McpProtocol.okResponse(req.id, McpProtocol.resourceReadResult(uri, text))
                     }
-                } else {
-                    McpProtocol.errorResponse(req.id, -32002, "Unknown resource: $uri")
+                    McpProtocol.STATS_RESOURCE_URI -> {
+                        val stats = buildTokenStatsJson().toString()
+                        McpProtocol.okResponse(req.id, McpProtocol.resourceReadResult(uri, stats, "application/json"))
+                    }
+                    else -> McpProtocol.errorResponse(req.id, -32002, "Unknown resource: $uri")
                 }
             }
             else -> McpProtocol.errorResponse(req.id, -32601, "Method not found: ${req.method}")
         }
-
         writeJson(out, 200, "OK", response)
     }
 
@@ -219,53 +203,98 @@ class McpServerService : Service() {
                     put("autoPausedBankPkg", AgentStateHub.autoPausedBankPkg.value ?: JSONObject.NULL)
                     put("stopKillSwitch", AgentStateHub.stopKillSwitch.value)
                     put("foregroundPackage", AgentStateHub.lastForegroundPkg.value)
+                    put("visualMode", AgentVisualHub.state.value.mode.name)
                 }
-                AgentStateHub.addMcpLog(name, "Allowed", "acc=$accReady bank=${AgentStateHub.pausedForBanking.value}")
+                AgentStateHub.addMcpLog(name, "Allowed", "acc=$accReady")
                 McpProtocol.toolTextResult(status.toString(), isError = false)
             }
-
+            "token_stats" -> {
+                val s = buildTokenStatsJson().toString()
+                AgentStateHub.addMcpLog(name, "Allowed", "Stats returned")
+                McpProtocol.toolTextResult(s, isError = false)
+            }
             "pause_agent" -> {
                 AgentStateHub.setPausedForBanking(true)
-                AgentStateHub.addMcpLog(name, "Allowed", "Paused for banking")
-                McpProtocol.toolTextResult("Agent paused (Pause for Banking ON).", isError = false)
+                AgentVisualHub.setMode(AgentVisualMode.PAUSED_BANKING, "pause_agent")
+                AgentStateHub.addMcpLog(name, "Allowed", "Paused")
+                McpProtocol.toolTextResult("Agent paused.", isError = false)
             }
-
             "resume_agent" -> {
                 AgentStateHub.setStopKillSwitch(false)
                 AgentStateHub.setPausedForBanking(false)
+                AgentVisualHub.setMode(AgentVisualMode.IDLE)
                 AgentStateHub.addMcpLog(name, "Allowed", "Resumed")
                 McpProtocol.toolTextResult("Agent resumed.", isError = false)
             }
-
             "hud_notify" -> {
                 val msg = args.optString("message", "MCP update").take(80)
                 AgentStateHub.setHud(VoiceHudState.SPEAKING, msg)
+                AgentVisualHub.setMode(AgentVisualMode.SPEAKING, "hud_notify")
                 AgentStateHub.addMcpLog(name, "Allowed", msg)
                 McpProtocol.toolTextResult("HUD updated: $msg", isError = false)
             }
-
+            "visual_set_mode" -> {
+                val modeStr = args.optString("mode", "idle").uppercase()
+                val toolLabel = args.optString("tool", "mcp")
+                val mode = runCatching { AgentVisualMode.valueOf(modeStr) }.getOrDefault(AgentVisualMode.IDLE)
+                AgentVisualHub.setMode(mode, toolLabel)
+                AgentStateHub.addMcpLog(name, "Allowed", "mode=${mode.name}")
+                McpProtocol.toolTextResult("Visual mode set to ${mode.name}", isError = false)
+            }
             "screen_read" -> {
+                AgentVisualHub.setMode(AgentVisualMode.ACTING, "screen_read")
                 val (blocked, text) = readScreenSafe()
+                if (!blocked) AgentVisualHub.setMode(AgentVisualMode.IDLE)
                 AgentStateHub.addMcpLog(name, if (blocked) "Blocked" else "Allowed", if (blocked) text else "Snapshot returned")
                 McpProtocol.toolTextResult(text, isError = blocked)
             }
-
-            else -> {
-                val res = ActionDispatcher.executeAction(applicationContext, name, args)
-                // NEVER log raw typed text to protect potential sensitive user input
-                val safeNote = if (name == "screen_type") "Typed text [redacted]" else res.message
-                val statusLabel = when {
-                    res.blocked -> "Blocked"
-                    res.needsConfirmation -> "Needs Confirm"
-                    res.ok -> "Allowed"
-                    else -> "Error"
+            "screen_verify_state" -> {
+                val svc = OpenDeepXAccessibilityService.instance
+                    ?: return McpProtocol.toolTextResult("Accessibility service not active.", isError = true)
+                val snap = svc.captureCompactSnapshot()
+                val expected = if (args.has("expected_hash")) args.optInt("expected_hash") else null
+                val out = JSONObject().apply {
+                    put("package", snap.packageName)
+                    put("stateHash", snap.stateHash)
+                    put("listContinues", snap.listContinues)
+                    if (expected != null) put("changed", snap.stateHash != expected)
                 }
-                AgentStateHub.addMcpLog(name, statusLabel, safeNote)
-                McpProtocol.toolTextResult(
-                    if (res.needsConfirmation) "confirmation_required: ${res.message}" else res.message,
-                    isError = !res.ok
-                )
+                AgentStateHub.addMcpLog(name, "Allowed", "hash=${snap.stateHash}")
+                McpProtocol.toolTextResult(out.toString(), isError = false)
             }
+            "screen_tap" -> {
+                val mapped = if (args.has("id")) "tap_node" else "screen_tap"
+                dispatchActionResult(name, mapped, args)
+            }
+            else -> dispatchActionResult(name, name, args)
+        }
+    }
+
+    private fun dispatchActionResult(logName: String, actionName: String, args: JSONObject): JSONObject {
+        val res = ActionDispatcher.executeAction(applicationContext, actionName, args)
+        val safeNote = if (actionName == "screen_type") "Typed text [redacted]" else res.message
+        val statusLabel = when {
+            res.blocked -> "Blocked"
+            res.needsConfirmation -> "Needs Confirm"
+            res.ok -> "Allowed"
+            else -> "Error"
+        }
+        AgentStateHub.addMcpLog(logName, statusLabel, safeNote)
+        return McpProtocol.toolTextResult(
+            if (res.needsConfirmation) "confirmation_required: ${res.message}" else res.message,
+            isError = !res.ok
+        )
+    }
+
+    private fun buildTokenStatsJson(): JSONObject {
+        val v = AgentVisualHub.state.value
+        val prefs = OpenDeepXApp.instance.prefs
+        return JSONObject().apply {
+            put("inputTokensEst", v.sessionInputTokens)
+            put("outputTokensEst", v.sessionOutputTokens)
+            put("totalTokensEst", v.sessionInputTokens + v.sessionOutputTokens)
+            put("tokenSaverMode", prefs.tokenSaverMode)
+            put("tokenBudgetChars", prefs.tokenBudgetChars)
         }
     }
 
@@ -275,14 +304,14 @@ class McpServerService : Service() {
         val svc = OpenDeepXAccessibilityService.instance
             ?: return true to "Accessibility service is not enabled."
         val snap = svc.captureCompactSnapshot()
-        if (snap.isBanking || SafetyGuard.isBankingPackage(snap.packageName)) {
+        if (snap.isBanking || (OpenDeepXApp.instance.prefs.bankAutoPauseEnabled && SafetyGuard.isBankingPackage(snap.packageName))) {
             return true to SafetyGuard.BlockReason.BANKING_APP.message
         }
-        if (snap.hasPasswordField) {
-            return true to SafetyGuard.BlockReason.PASSWORD_FIELD.message
-        }
+        if (snap.hasPasswordField) return true to SafetyGuard.BlockReason.PASSWORD_FIELD.message
         val payload = JSONObject().apply {
             put("package", snap.packageName)
+            put("stateHash", snap.stateHash)
+            put("listContinues", snap.listContinues)
             put("text", snap.compactText)
             put("elements", snap.elementsJson)
         }
@@ -291,12 +320,8 @@ class McpServerService : Service() {
 
     private fun writeJson(out: OutputStream, code: Int, reason: String, json: JSONObject) {
         val body = json.toString().toByteArray(StandardCharsets.UTF_8)
-        val header = buildString {
-            append("HTTP/1.1 $code $reason\r\n")
-            append("Content-Type: application/json; charset=utf-8\r\n")
-            append("Content-Length: ${body.size}\r\n")
-            append("Connection: close\r\n\r\n")
-        }.toByteArray(StandardCharsets.US_ASCII)
+        val header = "HTTP/1.1 $code $reason\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: ${body.size}\r\nConnection: close\r\n\r\n"
+            .toByteArray(StandardCharsets.US_ASCII)
         out.write(header)
         out.write(body)
         out.flush()
@@ -348,7 +373,7 @@ class McpServerService : Service() {
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(openPi)
-            .addAction(0, "STOP", stopPi)
+            .addAction(0, "Stop", stopPi)
             .build()
     }
 

@@ -5,6 +5,9 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import com.naimish.opendeepx.model.ProviderType
+import com.naimish.opendeepx.ui.visual.AccentPalette
+import com.naimish.opendeepx.ui.visual.GraphicsQuality
+import com.naimish.opendeepx.ui.visual.HeroVisualStyle
 import java.security.SecureRandom
 import java.util.Base64
 
@@ -40,13 +43,93 @@ class AgentPrefs(context: Context) {
         }.getOrDefault(ProviderType.GEMINI)
         set(value) = sp.edit().putString("active_provider", value.name).apply()
 
-    // Deepx Live Voice settings (editable — no fragile hardcoded preview aliases)
+    // Mark III Visuals & 3D HUD settings
+    var heroVisualStyle: HeroVisualStyle
+        get() = runCatching {
+            HeroVisualStyle.valueOf(sp.getString("hero_visual_style", HeroVisualStyle.DUAL_SWITCH.name)!!)
+        }.getOrDefault(HeroVisualStyle.DUAL_SWITCH)
+        set(value) = sp.edit().putString("hero_visual_style", value.name).apply()
+
+    var accentPalette: AccentPalette
+        get() = runCatching {
+            AccentPalette.valueOf(sp.getString("accent_palette", AccentPalette.OBSIDIAN_CYAN.name)!!)
+        }.getOrDefault(AccentPalette.OBSIDIAN_CYAN)
+        set(value) = sp.edit().putString("accent_palette", value.name).apply()
+
+    var graphicsQuality: GraphicsQuality
+        get() = runCatching {
+            GraphicsQuality.valueOf(sp.getString("graphics_quality", GraphicsQuality.AUTO.name)!!)
+        }.getOrDefault(GraphicsQuality.AUTO)
+        set(value) = sp.edit().putString("graphics_quality", value.name).apply()
+
+    var blinkingEnabled: Boolean
+        get() = sp.getBoolean("blinking_enabled", true)
+        set(value) = sp.edit().putBoolean("blinking_enabled", value).apply()
+
+    var lipSyncEnabled: Boolean
+        get() = sp.getBoolean("lip_sync_enabled", true)
+        set(value) = sp.edit().putBoolean("lip_sync_enabled", value).apply()
+
+    var floatingMini3d: Boolean
+        get() = sp.getBoolean("floating_mini_3d", true)
+        set(value) = sp.edit().putBoolean("floating_mini_3d", value).apply()
+
+    var reducedMotion: Boolean
+        get() = sp.getBoolean("reduced_motion", false)
+        set(value) = sp.edit().putBoolean("reduced_motion", value).apply()
+
+    var compactBubbles: Boolean
+        get() = sp.getBoolean("compact_bubbles", false)
+        set(value) = sp.edit().putBoolean("compact_bubbles", value).apply()
+
+    var showTokenBadges: Boolean
+        get() = sp.getBoolean("show_token_badges", true)
+        set(value) = sp.edit().putBoolean("show_token_badges", value).apply()
+
+    var strictCleanMode: Boolean
+        get() = sp.getBoolean("strict_clean_mode", false)
+        set(value) = sp.edit().putBoolean("strict_clean_mode", value).apply()
+
+    var tokenSaverMode: Boolean
+        get() = sp.getBoolean("token_saver_mode", true)
+        set(value) = sp.edit().putBoolean("token_saver_mode", value).apply()
+
+    var historyWindow: Int
+        get() = sp.getInt("history_window", 8).coerceIn(2, 24)
+        set(value) = sp.edit().putInt("history_window", value.coerceIn(2, 24)).apply()
+
+    var fallbackChainEnabled: Boolean
+        get() = sp.getBoolean("fallback_chain_enabled", true)
+        set(value) = sp.edit().putBoolean("fallback_chain_enabled", value).apply()
+
+    // Safety & confirmation toggles
+    var bankAutoPauseEnabled: Boolean
+        get() = sp.getBoolean("bank_auto_pause_enabled", true)
+        set(value) = sp.edit().putBoolean("bank_auto_pause_enabled", value).apply()
+
+    var confirmSend: Boolean
+        get() = sp.getBoolean("confirm_send", true)
+        set(value) = sp.edit().putBoolean("confirm_send", value).apply()
+
+    var confirmDelete: Boolean
+        get() = sp.getBoolean("confirm_delete", true)
+        set(value) = sp.edit().putBoolean("confirm_delete", value).apply()
+
+    var confirmPayment: Boolean
+        get() = sp.getBoolean("confirm_payment", true)
+        set(value) = sp.edit().putBoolean("confirm_payment", value).apply()
+
+    // Deepx Live Voice settings (editable — defaulted to gemini-3.8-flash)
     var geminiApiKey: String
         get() = sp.getString("gemini_api_key", "") ?: ""
         set(value) = sp.edit().putString("gemini_api_key", value.trim()).apply()
 
+    var geminiModelId: String
+        get() = sp.getString("gemini_model_id", "gemini-3.8-flash") ?: "gemini-3.8-flash"
+        set(value) = sp.edit().putString("gemini_model_id", value.trim().ifEmpty { "gemini-3.8-flash" }).apply()
+
     var liveModelId: String
-        get() = sp.getString("live_model_id", "models/gemini-2.0-flash-exp") ?: "models/gemini-2.0-flash-exp"
+        get() = sp.getString("live_model_id", "models/gemini-3.8-flash") ?: "models/gemini-3.8-flash"
         set(value) = sp.edit().putString("live_model_id", value.trim()).apply()
 
     var liveEndpointUrl: String
@@ -92,6 +175,10 @@ class AgentPrefs(context: Context) {
     var customModelId: String
         get() = sp.getString("custom_model_id", "openai/gpt-oss-20b") ?: "openai/gpt-oss-20b"
         set(value) = sp.edit().putString("custom_model_id", value.trim()).apply()
+
+    var openRouterApiKey: String
+        get() = sp.getString("openrouter_api_key", "") ?: ""
+        set(value) = sp.edit().putString("openrouter_api_key", value.trim()).apply()
 
     // Liquid Glass UI & Runtime Tuning Sliders
     var glassIntensity: Float

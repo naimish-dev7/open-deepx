@@ -7,56 +7,102 @@ import com.naimish.opendeepx.security.SafetyGuard
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class IndexedElement(
+    val id: Int,
+    val className: String,
+    val label: String,
+    val centerX: Int,
+    val centerY: Int,
+    val clickable: Boolean,
+    val editable: Boolean,
+    val scrollable: Boolean,
+    val checked: Boolean
+)
+
 data class ScreenSnapshot(
     val packageName: String,
     val hasPasswordField: Boolean,
     val compactText: String,
     val elementsJson: JSONArray,
+    val indexed: Map<Int, IndexedElement>,
+    val listContinues: Boolean,
+    val stateHash: Int,
     val isBanking: Boolean
 )
 
 /**
- * Aggressive token-trimming UI reader targeting ~2,500–4,000 tokens total
- * (including system prompt and tool schema) so free tiers like Groq's 7,000 ITPM
- * limit stay comfortably usable on Vivo Y35.
+ * Super Screen Reader inspired by MIT joungminsung/OpenPhoneUse TreeCompressor.kt &
+ * AccessibilityTreeReader.kt:
+ * - Compact indexed elements: [id] class "label/text" (cx, cy) flags(...)
+ * - Saver Mode (lean tree ~2,500–3,500 tokens) vs Deep Mode (richer hierarchy)
+ * - List continuation flag (listContinues) for scroll hints
+ * - Stable stateHash for post-action change verification
+ * - Strict UPI/banking redaction and password node skipping
  */
 object ScreenReader {
 
-    private const val MAX_NODES = 65
-    private const val MAX_TEXT_CHARS = 72
-    private const val MAX_TOTAL_CHARS = 3800
+    private const val SAVER_MAX_NODES = 65
+    private const val DEEP_MAX_NODES = 140
+    private const val MAX_TEXT_CHARS = 78
+    private const val DEFAULT_MAX_CHARS = 3800
+
+    @Volatile
+    var lastIndexed: Map<Int, IndexedElement> = emptyMap()
+        private set
 
     fun capture(root: AccessibilityNodeInfo?, activePackage: String): ScreenSnapshot {
         val pkg = activePackage.ifBlank { root?.packageName?.toString().orEmpty() }
-        val isBanking = SafetyGuard.isBankingPackage(pkg)
+        val prefs = runCatching { OpenDeepXApp.instance.prefs }.getOrNull()
+        val bankAutoPause = prefs?.bankAutoPauseEnabled ?: true
+        val isBanking = bankAutoPause && SafetyGuard.isBankingPackage(pkg)
 
         if (root == null || isBanking) {
+            lastIndexed = emptyMap()
             return ScreenSnapshot(
                 packageName = pkg,
                 hasPasswordField = false,
                 compactText = if (isBanking) "[REDACTED: UPI/BANKING APP]" else "[No accessible window]",
                 elementsJson = JSONArray(),
+                indexed = emptyMap(),
+                listContinues = false,
+                stateHash = 0,
                 isBanking = isBanking
             )
         }
 
+        val saver = prefs?.tokenSaverMode ?: true
+        val maxNodes = if (saver) SAVER_MAX_NODES else DEEP_MAX_NODES
+        val maxChars = if (saver) {
+            (prefs?.tokenBudgetChars ?: DEFAULT_MAX_CHARS).coerceAtMost(4200)
+        } else {
+            ((prefs?.tokenBudgetChars ?: DEFAULT_MAX_CHARS) * 2).coerceAtMost(12000)
+        }
+
         val elements = JSONArray()
+        val indexedMap = LinkedHashMap<Int, IndexedElement>()
         val lines = StringBuilder()
         var hasPassword = false
+        var listContinues = false
         val rect = Rect()
 
-        val maxChars = runCatching { OpenDeepXApp.instance.prefs.tokenBudgetChars }.getOrDefault(MAX_TOTAL_CHARS)
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
-            if (node == null || depth > 14 || elements.length() >= MAX_NODES || lines.length >= maxChars) {
+            if (node == null || depth > 16 || indexedMap.size >= maxNodes || lines.length >= maxChars) {
                 return
             }
             if (!node.isVisibleToUser) return
-
             if (node.isPassword) {
                 hasPassword = true
-                return // Never read password values or siblings near them
+                return
             }
 
+            if (node.isScrollable) {
+                val acts = node.actionList
+                if (acts.any { it.id == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD }) {
+                    listContinues = true
+                }
+            }
+
+            val shortClass = node.className?.toString()?.substringAfterLast('.') ?: "View"
             val rawText = node.text?.toString()?.trim().orEmpty()
             val rawDesc = node.contentDescription?.toString()?.trim().orEmpty()
             val label = when {
@@ -71,52 +117,67 @@ object ScreenReader {
             if (interactive || label.isNotEmpty()) {
                 node.getBoundsInScreen(rect)
                 if (rect.width() > 4 && rect.height() > 4) {
+                    val id = indexedMap.size + 1
                     val cx = rect.centerX()
                     val cy = rect.centerY()
-                    val obj = JSONObject().apply {
-                        put("i", elements.length())
-                        if (label.isNotEmpty()) put("t", label)
-                        val role = buildString {
-                            if (node.isEditable) append("in,")
-                            if (node.isClickable) append("tap,")
-                            if (node.isScrollable) append("scr,")
-                            if (node.isCheckable) append("chk,")
-                        }.trimEnd(',')
-                        if (role.isNotEmpty()) put("r", role)
-                        put("b", JSONArray(listOf(cx, cy)))
+                    val flags = buildList {
+                        if (node.isClickable) add("clickable")
+                        if (node.isEditable) add("editable")
+                        if (node.isScrollable) add("scrollable")
+                        if (node.isCheckable) add(if (node.isChecked) "checked" else "checkable")
                     }
-                    elements.put(obj)
+                    indexedMap[id] = IndexedElement(
+                        id = id,
+                        className = shortClass,
+                        label = label,
+                        centerX = cx,
+                        centerY = cy,
+                        clickable = node.isClickable,
+                        editable = node.isEditable,
+                        scrollable = node.isScrollable,
+                        checked = node.isChecked
+                    )
+                    elements.put(JSONObject().apply {
+                        put("id", id)
+                        put("cls", shortClass)
+                        if (label.isNotEmpty()) put("t", label)
+                        put("x", cx)
+                        put("y", cy)
+                        if (flags.isNotEmpty()) put("f", JSONArray(flags))
+                    })
                     if (lines.length < maxChars) {
-                        lines.append("[${elements.length() - 1}] ")
-                        if (roleTag(node).isNotEmpty()) lines.append("${roleTag(node)} ")
-                        lines.append(if (label.isNotEmpty()) "\"$label\" " else "")
-                        lines.append("@($cx,$cy)\n")
+                        lines.append("[$id] $shortClass ")
+                        if (label.isNotEmpty()) lines.append("\"$label\" ")
+                        lines.append("($cx,$cy)")
+                        if (flags.isNotEmpty()) lines.append(" ${flags.joinToString(",")}")
+                        lines.append('\n')
                     }
                 }
             }
 
             for (i in 0 until node.childCount) {
                 walk(node.getChild(i), depth + 1)
-                if (elements.length() >= MAX_NODES || lines.length >= maxChars) break
+                if (indexedMap.size >= maxNodes || lines.length >= maxChars) break
             }
         }
 
         walk(root, 0)
+        if (listContinues && lines.length < maxChars) {
+            lines.append("[MORE_BELOW] scrollable list continues down\n")
+        }
+
+        val text = lines.toString().trim()
+        lastIndexed = indexedMap
 
         return ScreenSnapshot(
             packageName = pkg,
             hasPasswordField = hasPassword,
-            compactText = lines.toString().trim(),
+            compactText = text,
             elementsJson = elements,
+            indexed = indexedMap,
+            listContinues = listContinues,
+            stateHash = "$pkg|$text".hashCode(),
             isBanking = false
         )
-    }
-
-    private fun roleTag(n: AccessibilityNodeInfo): String = when {
-        n.isEditable -> "INPUT"
-        n.isScrollable -> "SCROLL"
-        n.isCheckable -> if (n.isChecked) "CHECKED" else "CHECK"
-        n.isClickable -> "BTN"
-        else -> ""
     }
 }

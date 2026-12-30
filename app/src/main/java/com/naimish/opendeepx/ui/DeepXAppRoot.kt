@@ -19,7 +19,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -46,7 +45,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -87,10 +85,16 @@ import com.naimish.opendeepx.model.HistoryEntry
 import com.naimish.opendeepx.model.ProviderType
 import com.naimish.opendeepx.model.SavedPrompt
 import com.naimish.opendeepx.model.VoiceHudState
+import com.naimish.opendeepx.ui.visual.AgentVisualHub
+import com.naimish.opendeepx.ui.visual.AgentVisualMode
+import com.naimish.opendeepx.ui.visual.Fireball3D
+import com.naimish.opendeepx.ui.visual.HeroVisualStyle
+import com.naimish.opendeepx.ui.visual.HoloFigure3D
 import com.naimish.opendeepx.voice.LiveVoiceService
 import com.naimish.opendeepx.voice.WakeWordService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -100,16 +104,35 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
     val scope = rememberCoroutineScope()
     val haptic = LocalHapticFeedback.current
 
+    // Hydrate visual state from encrypted prefs once at launch
     LaunchedEffect(Unit) {
         DeepXVisualState.load(prefs.glassIntensity, prefs.orbScale)
+        AgentVisualHub.update {
+            it.copy(
+                heroStyle = prefs.heroVisualStyle,
+                palette = prefs.accentPalette,
+                quality = prefs.graphicsQuality,
+                blinkingEnabled = prefs.blinkingEnabled,
+                lipSyncEnabled = prefs.lipSyncEnabled,
+                floatingMini3d = prefs.floatingMini3d,
+                reducedMotion = prefs.reducedMotion,
+                compactBubbles = prefs.compactBubbles,
+                showTokenBadges = prefs.showTokenBadges,
+                strictCleanMode = prefs.strictCleanMode,
+                tokenSaverMode = prefs.tokenSaverMode,
+                historyWindow = prefs.historyWindow,
+                fallbackChainEnabled = prefs.fallbackChainEnabled
+            )
+        }
     }
 
     val glassIntensity by DeepXVisualState.glassIntensity.collectAsState()
     val orbScale by DeepXVisualState.orbScale.collectAsState()
+    val visual by AgentVisualHub.state.collectAsState()
 
     var showSplash by remember { mutableStateOf(true) }
     LaunchedEffect(Unit) {
-        delay(740L)
+        delay(700L)
         showSplash = false
     }
 
@@ -126,36 +149,32 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
     val hudState by AgentStateHub.hudState.collectAsState()
     val pendingConfirm by AgentStateHub.pendingConfirm.collectAsState()
 
+    // Sync Banking Pause into 3D visual mode automatically
+    LaunchedEffect(pausedForBanking) {
+        if (pausedForBanking) {
+            AgentVisualHub.setMode(AgentVisualMode.PAUSED_BANKING, "bank_shield")
+        } else if (visual.mode == AgentVisualMode.PAUSED_BANKING) {
+            AgentVisualHub.setMode(AgentVisualMode.IDLE)
+        }
+    }
+
     val messages = remember { mutableStateListOf<ChatMessage>() }
     val history = remember { mutableStateListOf<HistoryEntry>() }
     val savedPrompts = remember {
         mutableStateListOf(
-            SavedPrompt(
-                id = "read_screen",
-                title = "Read Screen / PDF",
-                prompt = "Read the current screen or PDF line by line and explain it clearly in my active language.",
-                tag = "READ"
-            ),
-            SavedPrompt(
-                id = "voice_comp",
-                title = "Voice Companion",
-                prompt = "Let's chat naturally — switch seamlessly between Hindi/Hinglish, Urdu, Bangla, Nepali, or English.",
-                tag = "VOICE"
-            ),
-            SavedPrompt(
-                id = "auto_nav",
-                title = "Auto Navigate",
-                prompt = "Scroll this feed and summarize the key points cleanly.",
-                tag = "NAV"
-            ),
-            SavedPrompt(
-                id = "draft_reply",
-                title = "Draft & Send",
-                prompt = "Draft a polite short reply for the visible conversation. Ask me to confirm before tapping Send.",
-                tag = "SAFE"
-            )
+            SavedPrompt("read_screen", "Read Screen", "Read the current screen or PDF line by line and explain clearly.", "READ"),
+            SavedPrompt("voice_comp", "Voice Chat", "Switch smoothly between Hindi/Hinglish, Urdu, Bangla, Nepali, or English.", "VOICE"),
+            SavedPrompt("auto_nav", "Auto Navigate", "Scroll this feed and summarize the key points cleanly.", "NAV"),
+            SavedPrompt("draft_reply", "Draft Reply", "Draft a short polite reply. Ask confirmation before tapping Send.", "SAFE")
         )
     }
+
+    fun normalizeWake(s: String): String =
+        s.lowercase(Locale.US)
+            .replace("'", "")
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
 
     fun sendPrompt(text: String) {
         val clean = text.trim()
@@ -164,14 +183,43 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
         AgentStateHub.setStopKillSwitch(false)
         messages.add(ChatMessage(isUser = true, text = clean))
         selectedTab = 0
+
+        // Local Wake Intercept: match wake phrases BEFORE calling any cloud LLM (0 API tokens!)
+        val normInput = normalizeWake(clean)
+        val phrases = prefs.wakePhrasesCsv.split(",").map { normalizeWake(it) }.filter { it.isNotBlank() }
+        val wakeMatched = phrases.firstOrNull { normInput == it || (normInput.startsWith(it) && normInput.length <= it.length + 14) }
+        if (wakeMatched != null) {
+            AgentVisualHub.setMode(AgentVisualMode.SPEAKING, "local_wake")
+            AgentVisualHub.setSpeechLevel(0.85f)
+            AgentStateHub.setHud(VoiceHudState.SPEAKING, prefs.wakeGreeting)
+            messages.add(
+                ChatMessage(
+                    isUser = false,
+                    text = prefs.wakeGreeting,
+                    steps = listOf(
+                        AgentStep("Local Wake Intercept", "Matched \"$wakeMatched\" (0 API tokens)", "OK")
+                    ),
+                    estimatedTokens = 0
+                )
+            )
+            scope.launch {
+                delay(2400L)
+                AgentVisualHub.setSpeechLevel(0f)
+                AgentVisualHub.setMode(AgentVisualMode.IDLE)
+                AgentStateHub.setHud(VoiceHudState.IDLE, "Ready")
+            }
+            return
+        }
+
         isSending = true
         AgentStateHub.setHud(VoiceHudState.THINKING, "Thinking...")
+        AgentVisualHub.setMode(AgentVisualMode.THINKING, activeProvider.label)
 
         scope.launch {
             val steps = mutableListOf<AgentStep>()
             val snap = OpenDeepXAccessibilityService.instance?.captureCompactSnapshot()
             val screenCtx = when {
-                snap == null -> "[Accessibility service off — replying without screen context]"
+                snap == null -> "[Accessibility off — no screen context]"
                 snap.isBanking -> "[REDACTED: Banking/UPI app]"
                 snap.hasPasswordField -> "[REDACTED: Password field detected]"
                 else -> "pkg=${snap.packageName}\n${snap.compactText}"
@@ -183,16 +231,18 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                     if (snap?.isBanking == true || snap?.hasPasswordField == true) "BLOCKED" else "OK"
                 )
             )
-            steps.add(AgentStep("Route to ${activeProvider.label}", activeProvider.defaultModel, "OK"))
+            val modelLabel = if (activeProvider == ProviderType.GEMINI) prefs.geminiModelId else if (activeProvider == ProviderType.CUSTOM) prefs.customModelId else activeProvider.defaultModel
+            steps.add(AgentStep("Route to ${activeProvider.label}", modelLabel, "OK"))
 
-            var reply = AiRouter.chat(prefs, clean, screenCtx, activeProvider)
-            if (!reply.ok && (reply.httpCode == 429 || reply.httpCode == 503)) {
-                lastErrorBanner = "HTTP ${reply.httpCode} on ${activeProvider.label} — rate limited or busy."
-                if (activeProvider != ProviderType.CUSTOM && prefs.customBaseUrl.isNotBlank()) {
-                    steps.add(AgentStep("HTTP ${reply.httpCode} fallback", "Switching to ${prefs.customBaseUrl}", "CONFIRM"))
-                    reply = AiRouter.chat(prefs, clean, screenCtx, ProviderType.CUSTOM)
-                    if (reply.ok) lastErrorBanner = null
-                }
+            val reply = AiRouter.chat(prefs, clean, screenCtx, activeProvider)
+            if (!reply.ok && reply.httpCode in setOf(404, 429, 503)) {
+                lastErrorBanner = "HTTP ${reply.httpCode} on ${activeProvider.label} — tap Switch Model."
+                AgentVisualHub.setMode(AgentVisualMode.ERROR, "http_${reply.httpCode}")
+            } else if (reply.ok) {
+                AgentVisualHub.setMode(AgentVisualMode.SPEAKING, "reply")
+                AgentVisualHub.setSpeechLevel(0.7f)
+            } else {
+                AgentVisualHub.setMode(AgentVisualMode.ERROR, "error")
             }
             steps.add(
                 AgentStep(
@@ -201,17 +251,13 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                     if (reply.ok) "OK" else "ERR"
                 )
             )
-            messages.add(ChatMessage(isUser = false, text = reply.text, steps = steps))
-            history.add(
-                0,
-                HistoryEntry(
-                    title = clean.take(48),
-                    provider = activeProvider.label,
-                    stepCount = steps.size
-                )
-            )
+            messages.add(ChatMessage(isUser = false, text = reply.text, steps = steps, estimatedTokens = reply.estimatedTokens))
+            history.add(0, HistoryEntry(title = clean.take(48), provider = activeProvider.label, stepCount = steps.size))
             AgentStateHub.setHud(VoiceHudState.IDLE, if (reply.ok) "Ready" else "Error")
             isSending = false
+            delay(1600L)
+            AgentVisualHub.setSpeechLevel(0f)
+            if (!pausedForBanking) AgentVisualHub.setMode(AgentVisualMode.IDLE)
         }
     }
 
@@ -220,8 +266,10 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
         if (active) {
             context.stopService(Intent(context, LiveVoiceService::class.java))
             AgentStateHub.setHud(VoiceHudState.IDLE, "Ready")
+            AgentVisualHub.setMode(AgentVisualMode.IDLE)
         } else {
             onRequestMicPermission()
+            AgentVisualHub.setMode(AgentVisualMode.LISTENING, "live_voice")
             ContextCompat.startForegroundService(context, Intent(context, LiveVoiceService::class.java))
         }
     }
@@ -251,8 +299,7 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
             .fillMaxSize()
             .background(DeepXColors.BackgroundBrush)
     ) {
-        // Subtle ambient aurora light pools behind glass surfaces (gives true iOS Liquid Glass depth)
-        AmbientAuroraLayer(glassIntensity = glassIntensity)
+        AmbientAuroraLayer(glassIntensity = glassIntensity, accent = visual.palette.primary, secondary = visual.palette.secondary)
 
         Column(
             modifier = Modifier
@@ -263,10 +310,12 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
         ) {
             TopCockpitBar(
                 activeProvider = activeProvider,
+                modelLabel = if (activeProvider == ProviderType.GEMINI) prefs.geminiModelId else activeProvider.label.substringBefore(" /"),
                 pausedForBanking = pausedForBanking,
                 wakeRunning = wakeRunning,
                 hudState = hudState,
                 glassIntensity = glassIntensity,
+                palettePrimary = visual.palette.primary,
                 modelSheetOpen = modelSheetOpen,
                 onOpenModelPicker = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -283,6 +332,10 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                 onToggleLive = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     toggleLiveVoice()
+                },
+                onOpenSettings = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    selectedTab = 3
                 }
             )
 
@@ -291,21 +344,16 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 14.dp, vertical = 2.dp)
-                        .liquidGlass(
-                            shape = RoundedCornerShape(14.dp),
-                            intensity = glassIntensity,
-                            active = stopKillSwitch,
-                            elevation = 4.dp
-                        )
-                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                        .liquidGlass(RoundedCornerShape(14.dp), glassIntensity, stopKillSwitch, 4.dp)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
                         text = when {
-                            stopKillSwitch -> "Kill-switch engaged · Automation halted"
+                            stopKillSwitch -> "Kill-switch engaged"
                             mcpRunning -> "MCP 127.0.0.1:${prefs.mcpServerPort} online"
-                            else -> "Live voice · ${hudState.label}"
+                            else -> "Voice: ${hudState.label}"
                         },
                         color = if (stopKillSwitch) DeepXColors.CoralStop else DeepXColors.EmeraldLive,
                         fontFamily = if (mcpRunning && !stopKillSwitch) FontFamily.Monospace else FontFamily.SansSerif,
@@ -324,6 +372,7 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                                     AgentStateHub.setStopKillSwitch(false)
                                 } else {
                                     AgentStateHub.setStopKillSwitch(true)
+                                    AgentVisualHub.setMode(AgentVisualMode.IDLE)
                                     context.stopService(Intent(context, LiveVoiceService::class.java))
                                 }
                             }
@@ -337,8 +386,8 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                     targetState = selectedTab,
                     transitionSpec = {
                         val dir = if (targetState > initialState) 1 else -1
-                        (fadeIn(tween(200)) + slideInHorizontally(tween(240, easing = FastOutSlowInEasing)) { it / 10 * dir }) togetherWith
-                            (fadeOut(tween(140)) + slideOutHorizontally(tween(190)) { -it / 12 * dir })
+                        (fadeIn(tween(190)) + slideInHorizontally(tween(220, easing = FastOutSlowInEasing)) { it / 10 * dir }) togetherWith
+                            (fadeOut(tween(130)) + slideOutHorizontally(tween(180)) { -it / 12 * dir })
                     },
                     label = "tabTransition"
                 ) { tab ->
@@ -348,6 +397,7 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                             providerLabel = activeProvider.label.substringBefore(" /"),
                             mcpRunning = mcpRunning,
                             hudState = hudState,
+                            visual = visual,
                             glassIntensity = glassIntensity,
                             orbScale = orbScale,
                             messages = messages,
@@ -358,13 +408,16 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                             onSwitchModel = { modelSheetOpen = true },
                             onClearChat = { messages.clear(); lastErrorBanner = null },
                             onSend = ::sendPrompt,
-                            onToggleLive = ::toggleLiveVoice
+                            onToggleLive = ::toggleLiveVoice,
+                            onSelectDualTab = { tabStyle ->
+                                AgentVisualHub.update { it.copy(activeDualTab = tabStyle) }
+                            }
                         )
                         1 -> HistoryScreen(
                             history = history,
                             glassIntensity = glassIntensity,
                             onRerun = ::sendPrompt,
-                            onDelete = { entry -> history.remove(entry) },
+                            onDelete = { history.remove(it) },
                             onClearAll = { history.clear() }
                         )
                         2 -> SavedScreen(
@@ -372,15 +425,7 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                             glassIntensity = glassIntensity,
                             onRun = ::sendPrompt,
                             onAddCustom = { title, prompt ->
-                                savedPrompts.add(
-                                    0,
-                                    SavedPrompt(
-                                        id = "custom_${System.nanoTime()}",
-                                        title = title.trim(),
-                                        prompt = prompt.trim(),
-                                        tag = "CUSTOM"
-                                    )
-                                )
+                                savedPrompts.add(0, SavedPrompt("custom_${System.nanoTime()}", title.trim(), prompt.trim(), "CUSTOM"))
                             }
                         )
                         3 -> SettingsScreen(
@@ -395,33 +440,29 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                 }
             }
 
-            // Draggable iOS 26 Liquid Glass Bottom Tab Slider
-            LiquidGlassTabSlider(
-                items = navItems,
-                selectedIndex = selectedTab,
-                glassIntensity = glassIntensity,
-                onSelect = { selectedTab = it }
-            )
+            if (!visual.strictCleanMode || selectedTab != 0 || messages.isEmpty()) {
+                LiquidGlassTabSlider(
+                    items = navItems,
+                    selectedIndex = selectedTab,
+                    glassIntensity = glassIntensity,
+                    onSelect = { selectedTab = it }
+                )
+            }
         }
 
-        // Single-pass ~740ms Animated Reactor Splash Reveal
-        AnimatedVisibility(
-            visible = showSplash,
-            exit = fadeOut(tween(300, easing = FastOutSlowInEasing))
-        ) {
-            LaunchSplashOverlay()
+        AnimatedVisibility(visible = showSplash, exit = fadeOut(tween(280, easing = FastOutSlowInEasing))) {
+            LaunchSplashOverlay(visual = visual)
         }
     }
 
-    // Smooth iOS-style Model Picker ModalBottomSheet
     if (modelSheetOpen) {
         ModalBottomSheet(
             onDismissRequest = { modelSheetOpen = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = DeepXColors.SurfaceCard,
             contentColor = DeepXColors.Ink,
-            scrimColor = Color.Black.copy(alpha = 0.60f),
-            shape = RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp)
+            scrimColor = Color.Black.copy(alpha = 0.62f),
+            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
         ) {
             Column(
                 modifier = Modifier
@@ -430,28 +471,25 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                     .padding(bottom = 28.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    OpenDeepXMark(size = 22.dp)
+                    OpenDeepXMark(size = 22.dp, tint = visual.palette.primary)
                     Spacer(Modifier.width(10.dp))
                     Text("Switch AI Engine", style = MaterialTheme.typography.titleMedium)
                 }
                 Spacer(Modifier.height(4.dp))
-                Text(
-                    "Instant switch for chat & HTTP 429/503 automatic fallback.",
-                    style = MaterialTheme.typography.bodySmall
-                )
+                Text("Fallback chain: Gemini -> OpenRouter :free -> Groq", style = MaterialTheme.typography.bodySmall)
                 Spacer(Modifier.height(14.dp))
                 ProviderType.entries.forEach { provider ->
                     val selected = provider == activeProvider
+                    val modelText = when (provider) {
+                        ProviderType.GEMINI -> prefs.geminiModelId
+                        ProviderType.CUSTOM -> prefs.customModelId
+                        else -> provider.defaultModel
+                    }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(vertical = 4.dp)
-                            .liquidGlass(
-                                shape = RoundedCornerShape(18.dp),
-                                intensity = glassIntensity,
-                                active = selected,
-                                elevation = if (selected) 6.dp else 0.dp
-                            )
+                            .liquidGlass(RoundedCornerShape(18.dp), glassIntensity, selected, if (selected) 5.dp else 0.dp)
                             .clickable {
                                 activeProvider = provider
                                 prefs.activeProvider = provider
@@ -466,30 +504,15 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(9.dp)
-                                        .clip(CircleShape)
-                                        .background(providerDotColor(provider))
-                                )
+                                Box(modifier = Modifier.size(9.dp).clip(CircleShape).background(providerDotColor(provider)))
                                 Spacer(Modifier.width(12.dp))
                                 Column {
                                     Text(provider.label, style = MaterialTheme.typography.titleSmall)
-                                    Text(
-                                        if (provider == ProviderType.CUSTOM) prefs.customModelId else provider.defaultModel,
-                                        color = DeepXColors.InkDim,
-                                        fontFamily = FontFamily.Monospace,
-                                        fontSize = 10.sp
-                                    )
+                                    Text(modelText, color = DeepXColors.InkDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
                                 }
                             }
                             if (selected) {
-                                Icon(
-                                    imageVector = DeepXIcons.Check,
-                                    contentDescription = "Active",
-                                    tint = DeepXColors.PrimaryCyan,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Icon(DeepXIcons.Check, contentDescription = "Active", tint = visual.palette.primary, modifier = Modifier.size(18.dp))
                             }
                         }
                     }
@@ -502,25 +525,14 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
         AlertDialog(
             onDismissRequest = { req.onDeny() },
             containerColor = DeepXColors.SurfaceElevated,
-            shape = RoundedCornerShape(26.dp),
-            title = {
-                Text(
-                    "Confirm Sensitive Action",
-                    color = DeepXColors.AmberShield,
-                    style = MaterialTheme.typography.titleMedium
-                )
-            },
-            text = {
-                Text(req.summary, style = MaterialTheme.typography.bodyMedium)
-            },
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("Confirm Sensitive Action", color = DeepXColors.AmberShield, style = MaterialTheme.typography.titleMedium) },
+            text = { Text(req.summary, style = MaterialTheme.typography.bodyMedium) },
             confirmButton = {
                 Button(
                     onClick = { req.onApprove() },
                     shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = DeepXColors.AmberShield,
-                        contentColor = Color(0xFF050811)
-                    )
+                    colors = ButtonDefaults.buttonColors(containerColor = DeepXColors.AmberShield, contentColor = Color(0xFF050811))
                 ) {
                     Text("Approve", fontWeight = FontWeight.SemiBold)
                 }
@@ -535,7 +547,7 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
 }
 
 @Composable
-private fun AmbientAuroraLayer(glassIntensity: Float) {
+private fun AmbientAuroraLayer(glassIntensity: Float, accent: Color, secondary: Color) {
     val infinite = rememberInfiniteTransition(label = "aurora")
     val drift by infinite.animateFloat(
         initialValue = 0f,
@@ -543,62 +555,49 @@ private fun AmbientAuroraLayer(glassIntensity: Float) {
         animationSpec = infiniteRepeatable(tween(9000, easing = FastOutSlowInEasing), RepeatMode.Reverse),
         label = "auroraDrift"
     )
-    val a = (0.08f + glassIntensity * 0.14f)
+    val a = 0.08f + glassIntensity * 0.13f
     Canvas(modifier = Modifier.fillMaxSize()) {
         val w = size.width
         val h = size.height
         drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(DeepXColors.PrimaryCyan.copy(alpha = a), Color.Transparent),
-                center = Offset(w * (0.22f + drift * 0.2f), h * 0.24f),
-                radius = w * 0.72f
-            ),
-            radius = w * 0.72f,
-            center = Offset(w * (0.22f + drift * 0.2f), h * 0.24f)
+            brush = Brush.radialGradient(listOf(accent.copy(alpha = a), Color.Transparent), Offset(w * (0.2f + drift * 0.2f), h * 0.24f), w * 0.7f),
+            radius = w * 0.7f,
+            center = Offset(w * (0.2f + drift * 0.2f), h * 0.24f)
         )
         drawCircle(
-            brush = Brush.radialGradient(
-                colors = listOf(DeepXColors.ElectricBlue.copy(alpha = a * 0.9f), Color.Transparent),
-                center = Offset(w * (0.82f - drift * 0.18f), h * 0.68f),
-                radius = w * 0.68f
-            ),
-            radius = w * 0.68f,
+            brush = Brush.radialGradient(listOf(secondary.copy(alpha = a * 0.85f), Color.Transparent), Offset(w * (0.82f - drift * 0.18f), h * 0.68f), w * 0.66f),
+            radius = w * 0.66f,
             center = Offset(w * (0.82f - drift * 0.18f), h * 0.68f)
         )
     }
 }
 
 @Composable
-private fun LaunchSplashOverlay() {
+private fun LaunchSplashOverlay(visual: com.naimish.opendeepx.ui.visual.AgentVisualTelemetry) {
     var launched by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { launched = true }
     val scale by animateFloatAsState(
-        targetValue = if (launched) 1f else 0.72f,
+        targetValue = if (launched) 1f else 0.74f,
         animationSpec = spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessLow),
         label = "splashScale"
     )
     Box(
         contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .fillMaxSize()
-            .background(DeepXColors.BackgroundBrush)
+        modifier = Modifier.fillMaxSize().background(DeepXColors.BackgroundBrush)
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
-            modifier = Modifier.graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            modifier = Modifier.graphicsLayer { scaleX = scale; scaleY = scale }
         ) {
-            ReactorOrb(state = VoiceHudState.THINKING, size = 156.dp)
-            Spacer(Modifier.height(18.dp))
+            if (visual.heroStyle == HeroVisualStyle.FIREBALL) {
+                Fireball3D(telemetry = visual.copy(mode = AgentVisualMode.THINKING), size = 160.dp)
+            } else {
+                HoloFigure3D(telemetry = visual.copy(mode = AgentVisualMode.THINKING), size = 168.dp)
+            }
+            Spacer(Modifier.height(16.dp))
             Text("OpenDeepX", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(4.dp))
-            Text(
-                "Liquid Glass · Pure Kotlin",
-                style = MaterialTheme.typography.labelSmall,
-                color = DeepXColors.InkSoft
-            )
+            Text("Mark III  |  Pure Kotlin", style = MaterialTheme.typography.labelSmall, color = DeepXColors.InkSoft)
         }
     }
 }
@@ -606,86 +605,61 @@ private fun LaunchSplashOverlay() {
 @Composable
 private fun TopCockpitBar(
     activeProvider: ProviderType,
+    modelLabel: String,
     pausedForBanking: Boolean,
     wakeRunning: Boolean,
     hudState: VoiceHudState,
     glassIntensity: Float,
+    palettePrimary: Color,
     modelSheetOpen: Boolean,
     onOpenModelPicker: () -> Unit,
     onToggleBank: () -> Unit,
     onToggleWake: () -> Unit,
-    onToggleLive: () -> Unit
+    onToggleLive: () -> Unit,
+    onOpenSettings: () -> Unit
 ) {
     val liveActive = hudState == VoiceHudState.LISTENING || hudState == VoiceHudState.SPEAKING
-    val chevronRot by animateFloatAsState(
-        targetValue = if (modelSheetOpen) 180f else 0f,
-        animationSpec = tween(220),
-        label = "chevRot"
-    )
+    val chevronRot by animateFloatAsState(if (modelSheetOpen) 180f else 0f, tween(220), label = "chevRot")
     val infinite = rememberInfiniteTransition(label = "liveDot")
-    val dotPulse by infinite.animateFloat(
-        initialValue = 0.45f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse),
-        label = "liveDotPulse"
+    val dotPulse by infinite.animateFloat(0.45f, 1f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Reverse), label = "dp")
+    val shieldTint by animateColorAsState(
+        if (pausedForBanking) DeepXColors.AmberShield else palettePrimary.copy(alpha = 0.85f),
+        label = "shieldTint"
     )
 
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        // Model Pill Dropdown
         Box(
             modifier = Modifier
-                .liquidGlass(
-                    shape = RoundedCornerShape(24.dp),
-                    intensity = glassIntensity,
-                    active = modelSheetOpen,
-                    elevation = 8.dp
-                )
+                .liquidGlass(RoundedCornerShape(22.dp), glassIntensity, modelSheetOpen, 6.dp)
                 .clickable { onOpenModelPicker() }
-                .padding(horizontal = 11.dp, vertical = 7.dp)
+                .padding(horizontal = 10.dp, vertical = 7.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                OpenDeepXMark(size = 20.dp)
-                Spacer(Modifier.width(8.dp))
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(providerDotColor(activeProvider))
-                )
-                Spacer(Modifier.width(6.dp))
+                OpenDeepXMark(size = 18.dp, tint = palettePrimary)
+                Spacer(Modifier.width(7.dp))
+                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(providerDotColor(activeProvider)))
+                Spacer(Modifier.width(5.dp))
                 Text(
-                    text = activeProvider.label.substringBefore(" /"),
+                    text = modelLabel.take(12),
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.width(4.dp))
-                Icon(
-                    imageVector = DeepXIcons.ChevronDown,
-                    contentDescription = "Choose model",
-                    tint = DeepXColors.InkSoft,
-                    modifier = Modifier
-                        .size(14.dp)
-                        .rotate(chevronRot)
-                )
+                Spacer(Modifier.width(3.dp))
+                Icon(DeepXIcons.ChevronDown, "Choose model", tint = DeepXColors.InkSoft, modifier = Modifier.size(13.dp).rotate(chevronRot))
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            // One-tap Jarvis Wake-Word Pill
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Wake pill
             Box(
                 modifier = Modifier
-                    .liquidGlass(
-                        shape = RoundedCornerShape(22.dp),
-                        intensity = glassIntensity,
-                        active = wakeRunning,
-                        elevation = 6.dp
-                    )
+                    .liquidGlass(RoundedCornerShape(20.dp), glassIntensity, wakeRunning, 4.dp)
                     .clickable { onToggleWake() }
                     .padding(horizontal = 9.dp, vertical = 7.dp)
             ) {
@@ -698,65 +672,55 @@ private fun TopCockpitBar(
                             .background(if (wakeRunning) DeepXColors.EmeraldLive else DeepXColors.InkDim)
                     )
                     Spacer(Modifier.width(5.dp))
-                    Text(
-                        text = "Wake",
-                        color = if (wakeRunning) DeepXColors.EmeraldLive else DeepXColors.InkSoft,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Medium
-                    )
+                    Text("Wake", color = if (wakeRunning) DeepXColors.EmeraldLive else DeepXColors.InkSoft, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
             }
 
-            val bankTint by animateColorAsState(
-                targetValue = if (pausedForBanking) DeepXColors.AmberShield else DeepXColors.InkSoft,
-                label = "bankTint"
-            )
+            // Crisp geometric Shield icon (amber when paused, subtle cyan when armed)
             Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .liquidGlass(
-                        shape = RoundedCornerShape(22.dp),
-                        intensity = glassIntensity,
-                        active = pausedForBanking,
-                        elevation = 6.dp
-                    )
+                    .size(32.dp)
+                    .liquidGlass(CircleShape, glassIntensity, pausedForBanking, 4.dp)
                     .clickable { onToggleBank() }
-                    .padding(horizontal = 9.dp, vertical = 7.dp)
             ) {
                 Icon(
                     imageVector = DeepXIcons.Shield,
-                    contentDescription = if (pausedForBanking) "Bank Paused" else "Bank Shield",
-                    tint = bankTint,
-                    modifier = Modifier.size(14.dp)
+                    contentDescription = if (pausedForBanking) "Banking Paused" else "Banking Shield Armed",
+                    tint = shieldTint,
+                    modifier = Modifier.size(15.dp)
                 )
             }
 
+            // Live pill
             Box(
                 modifier = Modifier
-                    .liquidGlass(
-                        shape = RoundedCornerShape(22.dp),
-                        intensity = glassIntensity,
-                        active = liveActive,
-                        elevation = 6.dp
-                    )
+                    .liquidGlass(RoundedCornerShape(20.dp), glassIntensity, liveActive, 4.dp)
                     .clickable { onToggleLive() }
-                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                    .padding(horizontal = 9.dp, vertical = 7.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
-                            .graphicsLayer { alpha = if (liveActive) dotPulse else 0.95f }
+                            .size(6.dp)
+                            .graphicsLayer { alpha = if (liveActive) dotPulse else 0.9f }
                             .clip(CircleShape)
-                            .background(if (liveActive) DeepXColors.EmeraldLive else DeepXColors.PrimaryCyan)
+                            .background(if (liveActive) DeepXColors.EmeraldLive else palettePrimary)
                     )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "Live",
-                        color = if (liveActive) DeepXColors.EmeraldLive else DeepXColors.PrimaryCyan,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
+                    Spacer(Modifier.width(5.dp))
+                    Text("Live", color = if (liveActive) DeepXColors.EmeraldLive else palettePrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                 }
+            }
+
+            // Direct Gear Settings icon button
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(32.dp)
+                    .liquidGlass(CircleShape, glassIntensity, false, 4.dp)
+                    .clickable { onOpenSettings() }
+            ) {
+                Icon(DeepXIcons.Settings, "Open Settings", tint = DeepXColors.InkSoft, modifier = Modifier.size(15.dp))
             }
         }
     }

@@ -2,6 +2,7 @@ package com.naimish.opendeepx.ai
 
 import com.naimish.opendeepx.data.AgentPrefs
 import com.naimish.opendeepx.model.ProviderType
+import com.naimish.opendeepx.ui.visual.AgentVisualHub
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -16,12 +17,14 @@ data class AiReply(
     val ok: Boolean,
     val text: String,
     val httpCode: Int = 200,
-    val providerUsed: String = ""
+    val providerUsed: String = "",
+    val estimatedTokens: Int = 0
 )
 
 /**
- * Lightweight multi-provider REST client (OpenAI, Anthropic, Gemini, xAI, and
- * OpenAI-compatible OpenRouter/Groq/local) with zero heavy vendor SDK bloat.
+ * Multi-provider HTTP router with editable Gemini model default (gemini-3.8-flash),
+ * token estimation, Fetch Models discovery, and optional fallback chain:
+ * Gemini -> OpenRouter :free -> Custom/Groq on HTTP 404/429/503.
  */
 object AiRouter {
 
@@ -31,52 +34,104 @@ object AiRouter {
         .readTimeout(45, TimeUnit.SECONDS)
         .build()
 
+    fun estimateTokens(text: String): Int = (text.length / 4).coerceAtLeast(1)
+
     suspend fun chat(
         prefs: AgentPrefs,
         userMessage: String,
         screenContext: String,
         providerOverride: ProviderType? = null
     ): AiReply = withContext(Dispatchers.IO) {
-        val provider = providerOverride ?: prefs.activeProvider
+        val primary = providerOverride ?: prefs.activeProvider
+        val primaryRes = callProvider(prefs, primary, userMessage, screenContext)
+        if (primaryRes.ok) return@withContext primaryRes
+
+        // Fallback chain on 404/429/503 when enabled
+        val retryable = primaryRes.httpCode in setOf(404, 429, 503)
+        if (prefs.fallbackChainEnabled && retryable) {
+            if (primary == ProviderType.GEMINI && prefs.openRouterApiKey.isNotBlank()) {
+                val orRes = callOpenAiCompat(
+                    baseUrl = "https://openrouter.ai/api/v1",
+                    apiKey = prefs.openRouterApiKey,
+                    model = "google/gemma-3-27b-it:free",
+                    systemPrompt = buildSystemPrompt(prefs, screenContext),
+                    userMessage = userMessage,
+                    providerLabel = "OpenRouter (:free fallback)"
+                )
+                if (orRes.ok) return@withContext orRes
+            }
+            if (primary != ProviderType.CUSTOM && prefs.customBaseUrl.isNotBlank() && prefs.customApiKey.isNotBlank()) {
+                val customRes = callProvider(prefs, ProviderType.CUSTOM, userMessage, screenContext)
+                if (customRes.ok) return@withContext customRes
+            }
+        }
+        primaryRes
+    }
+
+    suspend fun fetchModels(prefs: AgentPrefs, provider: ProviderType): List<String> =
+        withContext(Dispatchers.IO) {
+            val key = prefs.activeApiKeyFor(provider)
+            val url = when (provider) {
+                ProviderType.GEMINI -> "https://generativelanguage.googleapis.com/v1beta/models?key=$key"
+                ProviderType.CUSTOM -> "${prefs.customBaseUrl.trimEnd('/')}/models"
+                else -> "${provider.defaultBaseUrl.trimEnd('/')}/models"
+            }
+            val reqB = Request.Builder().url(url).get()
+            if (provider != ProviderType.GEMINI && key.isNotBlank()) {
+                reqB.header("Authorization", "Bearer $key")
+            }
+            if (provider == ProviderType.ANTHROPIC) {
+                reqB.header("x-api-key", key).header("anthropic-version", "2023-06-01")
+            }
+            runCatching {
+                http.newCall(reqB.build()).execute().use { res ->
+                    if (!res.isSuccessful) return@withContext emptyList()
+                    val obj = JSONObject(res.body?.string().orEmpty())
+                    val out = mutableListOf<String>()
+                    val arr = obj.optJSONArray("models") ?: obj.optJSONArray("data") ?: JSONArray()
+                    for (i in 0 until arr.length().coerceAtMost(24)) {
+                        val item = arr.optJSONObject(i) ?: continue
+                        val id = item.optString("name", item.optString("id", ""))
+                        if (id.isNotBlank()) out.add(id.removePrefix("models/"))
+                    }
+                    out
+                }
+            }.getOrDefault(emptyList())
+        }
+
+    private fun callProvider(
+        prefs: AgentPrefs,
+        provider: ProviderType,
+        userMessage: String,
+        screenContext: String
+    ): AiReply {
         val key = prefs.activeApiKeyFor(provider)
         val systemPrompt = buildSystemPrompt(prefs, screenContext)
-
         if (key.isBlank() && provider != ProviderType.CUSTOM) {
-            return@withContext AiReply(
+            return AiReply(
                 ok = false,
-                text = "No API key saved for ${provider.label}. Add one in Settings → Connect an AI.",
+                text = "No API key saved for ${provider.label}. Add one in Settings -> Connect an AI.",
                 httpCode = 401,
                 providerUsed = provider.label
             )
         }
-
-        try {
+        return try {
             when (provider) {
                 ProviderType.GEMINI -> callGemini(prefs, key, systemPrompt, userMessage)
                 ProviderType.ANTHROPIC -> callAnthropic(key, systemPrompt, userMessage)
                 ProviderType.OPENAI -> callOpenAiCompat(
-                    baseUrl = provider.defaultBaseUrl,
-                    apiKey = key,
-                    model = provider.defaultModel,
-                    systemPrompt = systemPrompt,
-                    userMessage = userMessage,
-                    providerLabel = provider.label
+                    provider.defaultBaseUrl, key, provider.defaultModel, systemPrompt, userMessage, provider.label
                 )
                 ProviderType.XAI -> callOpenAiCompat(
-                    baseUrl = provider.defaultBaseUrl,
-                    apiKey = key,
-                    model = provider.defaultModel,
-                    systemPrompt = systemPrompt,
-                    userMessage = userMessage,
-                    providerLabel = provider.label
+                    provider.defaultBaseUrl, key, provider.defaultModel, systemPrompt, userMessage, provider.label
                 )
                 ProviderType.CUSTOM -> callOpenAiCompat(
-                    baseUrl = prefs.customBaseUrl.trimEnd('/'),
-                    apiKey = key,
-                    model = prefs.customModelId.ifBlank { provider.defaultModel },
-                    systemPrompt = systemPrompt,
-                    userMessage = userMessage,
-                    providerLabel = "Custom (${prefs.customModelId})"
+                    prefs.customBaseUrl.trimEnd('/'),
+                    key,
+                    prefs.customModelId.ifBlank { provider.defaultModel },
+                    systemPrompt,
+                    userMessage,
+                    "Custom (${prefs.customModelId})"
                 )
             }
         } catch (e: Exception) {
@@ -85,12 +140,13 @@ object AiRouter {
     }
 
     private fun buildSystemPrompt(prefs: AgentPrefs, screenContext: String): String {
-        val clippedScreen = screenContext.take(2600)
+        val cap = if (prefs.tokenSaverMode) 2200 else 5000
+        val clippedScreen = screenContext.take(cap)
         return """
             You are ${prefs.assistantName} running inside OpenDeepX on Android (Vivo Y35).
-            Preferred language mode: ${prefs.languageProfile}. Switch naturally mid-chat if the user speaks Hindi/Hinglish, Urdu, Bangla, Nepali, or English.
-            Keep answers concise, crisp, and actionable. Never ask for or echo passwords/UPI PINs.
-            Current trimmed screen snapshot:
+            Language profile: ${prefs.languageProfile}. Switch naturally mid-chat if requested.
+            Keep answers concise and actionable. Never ask for or echo passwords or UPI PINs.
+            Screen snapshot:
             $clippedScreen
         """.trimIndent()
     }
@@ -111,26 +167,23 @@ object AiRouter {
                 put(JSONObject().put("role", "user").put("content", userMessage))
             })
         }
-        val reqBuilder = Request.Builder()
+        val reqB = Request.Builder()
             .url("${baseUrl.trimEnd('/')}/chat/completions")
             .post(payload.toString().toRequestBody(jsonType))
             .header("Content-Type", "application/json")
-        if (apiKey.isNotBlank()) {
-            reqBuilder.header("Authorization", "Bearer $apiKey")
-        }
-        http.newCall(reqBuilder.build()).execute().use { res ->
+        if (apiKey.isNotBlank()) reqB.header("Authorization", "Bearer $apiKey")
+        http.newCall(reqB.build()).execute().use { res ->
             val raw = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
                 return AiReply(false, "HTTP ${res.code} from $providerLabel: ${raw.take(220)}", res.code, providerLabel)
             }
             val text = runCatching {
-                JSONObject(raw)
-                    .getJSONArray("choices")
-                    .getJSONObject(0)
-                    .getJSONObject("message")
-                    .getString("content")
-            }.getOrDefault(raw.take(500))
-            return AiReply(true, text.trim(), res.code, providerLabel)
+                JSONObject(raw).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+            }.getOrDefault(raw.take(500)).trim()
+            val inTok = estimateTokens(systemPrompt + userMessage)
+            val outTok = estimateTokens(text)
+            AgentVisualHub.addTokens(inTok, outTok)
+            return AiReply(true, text, res.code, providerLabel, inTok + outTok)
         }
     }
 
@@ -139,9 +192,7 @@ object AiRouter {
             put("model", ProviderType.ANTHROPIC.defaultModel)
             put("max_tokens", 1024)
             put("system", systemPrompt)
-            put("messages", JSONArray().apply {
-                put(JSONObject().put("role", "user").put("content", userMessage))
-            })
+            put("messages", JSONArray().put(JSONObject().put("role", "user").put("content", userMessage)))
         }
         val req = Request.Builder()
             .url("https://api.anthropic.com/v1/messages")
@@ -156,13 +207,16 @@ object AiRouter {
             }
             val text = runCatching {
                 JSONObject(raw).getJSONArray("content").getJSONObject(0).getString("text")
-            }.getOrDefault(raw.take(500))
-            return AiReply(true, text.trim(), res.code, ProviderType.ANTHROPIC.label)
+            }.getOrDefault(raw.take(500)).trim()
+            val inTok = estimateTokens(systemPrompt + userMessage)
+            val outTok = estimateTokens(text)
+            AgentVisualHub.addTokens(inTok, outTok)
+            return AiReply(true, text, res.code, ProviderType.ANTHROPIC.label, inTok + outTok)
         }
     }
 
     private fun callGemini(prefs: AgentPrefs, apiKey: String, systemPrompt: String, userMessage: String): AiReply {
-        val model = ProviderType.GEMINI.defaultModel
+        val model = prefs.geminiModelId.ifBlank { "gemini-3.8-flash" }
         val url = "https://generativelanguage.googleapis.com/v1beta/models/$model:generateContent?key=$apiKey"
         val payload = JSONObject().apply {
             put("systemInstruction", JSONObject().put("parts", JSONArray().put(JSONObject().put("text", systemPrompt))))
@@ -172,18 +226,15 @@ object AiRouter {
         http.newCall(req).execute().use { res ->
             val raw = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
-                return AiReply(false, "HTTP ${res.code} from Gemini: ${raw.take(220)}", res.code, ProviderType.GEMINI.label)
+                return AiReply(false, "HTTP ${res.code} from Gemini ($model): ${raw.take(220)}", res.code, "Gemini ($model)")
             }
             val text = runCatching {
-                JSONObject(raw)
-                    .getJSONArray("candidates")
-                    .getJSONObject(0)
-                    .getJSONObject("content")
-                    .getJSONArray("parts")
-                    .getJSONObject(0)
-                    .getString("text")
-            }.getOrDefault(raw.take(500))
-            return AiReply(true, text.trim(), res.code, "Gemini (${prefs.voiceName})")
+                JSONObject(raw).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")
+            }.getOrDefault(raw.take(500)).trim()
+            val inTok = estimateTokens(systemPrompt + userMessage)
+            val outTok = estimateTokens(text)
+            AgentVisualHub.addTokens(inTok, outTok)
+            return AiReply(true, text, res.code, "Gemini ($model)", inTok + outTok)
         }
     }
 }

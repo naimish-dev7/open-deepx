@@ -1,11 +1,11 @@
 package com.naimish.opendeepx.security
 
+import com.naimish.opendeepx.OpenDeepXApp
 import com.naimish.opendeepx.model.AgentStateHub
 
 /**
  * Central safety gate shared by both the in-app Agent and the local MCP server.
- * Blocks automation on UPI/banking apps, password fields, Pause-for-Banking mode,
- * or when the STOP kill-switch is engaged. Flags send/delete/payment actions for confirmation.
+ * Adapted from MIT joungminsung/OpenPhoneUse ConfirmPolicyGate.kt categories.
  */
 object SafetyGuard {
 
@@ -16,10 +16,9 @@ object SafetyGuard {
         "zerodha", "groww", "upstox", "angelone", "jupiter", "fi.money", "slice"
     )
 
-    private val RISKY_KEYWORDS = listOf(
-        "send", "delete", "remove", "pay", "checkout", "transfer",
-        "confirm payment", "place order", "uninstall", "reset", "erase"
-    )
+    private val SEND_WORDS = listOf("send", "post", "reply", "submit")
+    private val DELETE_WORDS = listOf("delete", "remove", "uninstall", "erase", "reset")
+    private val PAY_WORDS = listOf("pay", "checkout", "transfer", "confirm payment", "place order")
 
     fun isBankingPackage(packageName: String): Boolean {
         val pkg = packageName.lowercase()
@@ -36,7 +35,8 @@ object SafetyGuard {
         if (AgentStateHub.pausedForBanking.value) {
             return BlockReason.PAUSED_FOR_BANKING
         }
-        if (foregroundPkg.isNotBlank() && isBankingPackage(foregroundPkg)) {
+        val autoPause = runCatching { OpenDeepXApp.instance.prefs.bankAutoPauseEnabled }.getOrDefault(true)
+        if (autoPause && foregroundPkg.isNotBlank() && isBankingPackage(foregroundPkg)) {
             AgentStateHub.setAutoPausedBankPkg(foregroundPkg)
             return BlockReason.BANKING_APP
         } else {
@@ -49,8 +49,14 @@ object SafetyGuard {
     }
 
     fun requiresConfirmation(action: String, detail: String): Boolean {
+        val prefs = runCatching { OpenDeepXApp.instance.prefs }.getOrNull()
+        val cSend = prefs?.confirmSend ?: true
+        val cDel = prefs?.confirmDelete ?: true
+        val cPay = prefs?.confirmPayment ?: true
         val combined = "$action $detail".lowercase()
-        return RISKY_KEYWORDS.any { combined.contains(it) }
+        return (cSend && SEND_WORDS.any { combined.contains(it) }) ||
+            (cDel && DELETE_WORDS.any { combined.contains(it) }) ||
+            (cPay && PAY_WORDS.any { combined.contains(it) })
     }
 
     enum class BlockReason(val message: String) {

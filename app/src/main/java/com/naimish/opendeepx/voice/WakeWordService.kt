@@ -26,6 +26,8 @@ import com.naimish.opendeepx.accessibility.ActionDispatcher
 import com.naimish.opendeepx.model.AgentStateHub
 import com.naimish.opendeepx.model.VoiceHudState
 import com.naimish.opendeepx.ui.MainActivity
+import com.naimish.opendeepx.ui.visual.AgentVisualHub
+import com.naimish.opendeepx.ui.visual.AgentVisualMode
 import org.json.JSONObject
 import java.util.Locale
 
@@ -210,9 +212,13 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
 
         // 2. Pop up floating Liquid Glass HUD orb over ANY active app
         val prefs = OpenDeepXApp.instance.prefs
-        AgentStateHub.setHud(VoiceHudState.LISTENING, "${prefs.assistantName} · Awake")
+        AgentStateHub.setHud(VoiceHudState.LISTENING, "${prefs.assistantName} - Awake")
+        AgentVisualHub.setMode(AgentVisualMode.SPEAKING, "wake_word")
+        AgentVisualHub.setSpeechLevel(0.85f)
         hud.show {
             AgentStateHub.setStopKillSwitch(true)
+            AgentVisualHub.setMode(AgentVisualMode.IDLE)
+            AgentVisualHub.setSpeechLevel(0f)
             stopService(Intent(this, LiveVoiceService::class.java))
             hud.hide()
         }
@@ -221,6 +227,10 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
         if (ttsReady) {
             tts?.setSpeechRate(prefs.voiceSpeed.coerceIn(0.7f, 1.5f))
             tts?.speak(prefs.wakeGreeting, TextToSpeech.QUEUE_FLUSH, null, "deepx_wake")
+            mainHandler.postDelayed({
+                AgentVisualHub.setSpeechLevel(0f)
+                AgentVisualHub.setMode(AgentVisualMode.LISTENING, "voice_ready")
+            }, 2600L)
         }
 
         // 4. Execute trailing inline command immediately if present, else launch LiveVoiceService

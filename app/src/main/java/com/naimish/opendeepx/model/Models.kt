@@ -28,7 +28,7 @@ enum class ProviderType(
     GEMINI(
         label = "Google / Gemini",
         subtitle = "Gemini Flash / Live WebSocket",
-        defaultModel = "gemini-2.0-flash",
+        defaultModel = "gemini-3.8-flash",
         defaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta"
     ),
     XAI(
@@ -65,6 +65,7 @@ data class ChatMessage(
     val isUser: Boolean,
     val text: String,
     val steps: List<AgentStep> = emptyList(),
+    val estimatedTokens: Int = 0,
     val timestamp: String = nowClock()
 )
 

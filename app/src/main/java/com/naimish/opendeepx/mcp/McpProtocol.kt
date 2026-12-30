@@ -4,16 +4,16 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Pure-Kotlin JSON-RPC 2.0 + MCP protocol definitions and envelope helpers.
- * Supports: initialize, notifications/initialized, ping, tools/list, tools/call,
- * resources/list, resources/read.
+ * Pure-Kotlin JSON-RPC 2.0 + MCP protocol definitions (Mark III).
+ * Exposes all 18 Super Screen Control, visual telemetry, and safety tools + 2 resources.
  */
 object McpProtocol {
 
     const val SERVER_NAME = "open-deepx"
-    const val SERVER_VERSION = "1.0.0"
+    const val SERVER_VERSION = "4.0.0-mark3"
     const val DEFAULT_PROTOCOL_VERSION = "2025-03-26"
     const val SCREEN_RESOURCE_URI = "opendeepx://screen/current"
+    const val STATS_RESOURCE_URI = "opendeepx://stats/tokens"
 
     data class RpcRequest(
         val id: Any?,
@@ -49,9 +49,7 @@ object McpProtocol {
     fun toolTextResult(text: String, isError: Boolean = false): JSONObject = JSONObject().apply {
         put("isError", isError)
         put("content", JSONArray().put(
-            JSONObject()
-                .put("type", "text")
-                .put("text", text)
+            JSONObject().put("type", "text").put("text", text)
         ))
     }
 
@@ -72,78 +70,109 @@ object McpProtocol {
 
     fun toolsListResult(): JSONObject {
         val tools = JSONArray().apply {
-            put(tool("screen_read", "Return compact capped UI tree and active foreground package name.", schema()))
-            put(tool("screen_tap", "Tap at absolute screen coordinates (x, y).", schema(
+            put(tool("screen_read", "Return compact indexed UI tree, stateHash, listContinues, and active package.", schema()))
+            put(tool("screen_tap", "Tap at absolute screen coordinates (x, y) or indexed node id.", schema(
                 props = mapOf(
                     "x" to prop("number", "X pixel coordinate"),
-                    "y" to prop("number", "Y pixel coordinate")
-                ),
+                    "y" to prop("number", "Y pixel coordinate"),
+                    "id" to prop("integer", "Optional indexed node id from screen_read")
+                )
+            )))
+            put(tool("screen_double_tap", "Double-tap at (x, y).", schema(
+                props = mapOf("x" to prop("number", "X"), "y" to prop("number", "Y")),
+                required = listOf("x", "y")
+            )))
+            put(tool("screen_long_press", "Long-press at (x, y) for ms duration.", schema(
+                props = mapOf("x" to prop("number", "X"), "y" to prop("number", "Y"), "ms" to prop("integer", "Duration ms")),
                 required = listOf("x", "y")
             )))
             put(tool("screen_swipe", "Swipe from (x1, y1) to (x2, y2) over ms milliseconds.", schema(
                 props = mapOf(
-                    "x1" to prop("number", "Start X"),
-                    "y1" to prop("number", "Start Y"),
-                    "x2" to prop("number", "End X"),
-                    "y2" to prop("number", "End Y"),
-                    "ms" to prop("integer", "Duration in ms (60-2000)")
+                    "x1" to prop("number", "Start X"), "y1" to prop("number", "Start Y"),
+                    "x2" to prop("number", "End X"), "y2" to prop("number", "End Y"),
+                    "ms" to prop("integer", "Duration ms")
                 ),
                 required = listOf("x1", "y1", "x2", "y2")
             )))
-            put(tool("screen_scroll", "Scroll screen in direction: up | down | left | right.", schema(
-                props = mapOf("direction" to prop("string", "up | down | left | right")),
+            put(tool("screen_drag", "Drag smoothly from (x1, y1) to (x2, y2).", schema(
+                props = mapOf(
+                    "x1" to prop("number", "Start X"), "y1" to prop("number", "Start Y"),
+                    "x2" to prop("number", "End X"), "y2" to prop("number", "End Y"),
+                    "ms" to prop("integer", "Duration ms (default 650)")
+                ),
+                required = listOf("x1", "y1", "x2", "y2")
+            )))
+            put(tool("screen_scroll", "Scroll screen up | down | left | right with optional amount multiplier.", schema(
+                props = mapOf(
+                    "direction" to prop("string", "up | down | left | right"),
+                    "amount" to prop("number", "Scroll multiplier (0.3-1.5)")
+                ),
                 required = listOf("direction")
             )))
-            put(tool("screen_type", "Type text into the focused non-password input field.", schema(
-                props = mapOf("text" to prop("string", "Text to input")),
+            put(tool("screen_type", "Type text into focused non-password input (clipboard fallback + optional submit).", schema(
+                props = mapOf(
+                    "text" to prop("string", "Text to input"),
+                    "submit" to prop("boolean", "Press IME enter after typing")
+                ),
                 required = listOf("text")
             )))
-            put(tool("nav_action", "Perform global Android navigation: back | home | recents.", schema(
-                props = mapOf("action" to prop("string", "back | home | recents")),
+            put(tool("nav_action", "Global action: back | home | recents | notifications | quick_settings.", schema(
+                props = mapOf("action" to prop("string", "Navigation action name")),
                 required = listOf("action")
             )))
-            put(tool("open_app", "Launch an app by Android package name (blocks banking/UPI apps).", schema(
-                props = mapOf("package_name" to prop("string", "Android package name")),
+            put(tool("open_app", "Launch app by package name or visible label (blocks banking/UPI).", schema(
+                props = mapOf("package_name" to prop("string", "Package name or label")),
                 required = listOf("package_name")
             )))
-            put(tool("batch_actions", "Execute an ordered list of actions (max 12).", schema(
+            put(tool("batch_actions", "Execute ordered list of actions (max 12), aborting on error/block.", schema(
                 props = mapOf(
-                    "actions" to JSONObject()
-                        .put("type", "array")
-                        .put("description", "Array of {action, params} objects")
-                        .put("items", JSONObject().put("type", "object"))
+                    "actions" to JSONObject().put("type", "array").put("items", JSONObject().put("type", "object"))
                 ),
                 required = listOf("actions")
             )))
-            put(tool("agent_status", "Inspect MCP server, pause/banking shield, STOP switch, and Accessibility readiness.", schema()))
-            put(tool("pause_agent", "Engage Pause for Banking / manual safety pause.", schema()))
+            put(tool("screen_verify_state", "Check current screen stateHash and compare against expectedHash.", schema(
+                props = mapOf("expected_hash" to prop("integer", "Optional previous hash to compare"))
+            )))
+            put(tool("agent_status", "Inspect MCP server, pause/banking shield, STOP switch, and Accessibility status.", schema()))
+            put(tool("pause_agent", "Enable Pause for Banking safety pause.", schema()))
             put(tool("resume_agent", "Clear manual pause and STOP kill-switch.", schema()))
-            put(tool("hud_notify", "Display a brief status message on the floating HUD pill.", schema(
-                props = mapOf("message" to prop("string", "Short HUD status message")),
+            put(tool("hud_notify", "Display a short text message on the floating HUD pill.", schema(
+                props = mapOf("message" to prop("string", "HUD message")),
                 required = listOf("message")
             )))
+            put(tool("visual_set_mode", "Drive 3D Fireball/Figure state: idle | listening | thinking | speaking | acting.", schema(
+                props = mapOf(
+                    "mode" to prop("string", "idle | listening | thinking | speaking | acting"),
+                    "tool" to prop("string", "Optional active tool label")
+                ),
+                required = listOf("mode")
+            )))
+            put(tool("token_stats", "Return estimated session input/output token counts and mode.", schema()))
         }
         return JSONObject().put("tools", tools)
     }
 
     fun resourcesListResult(): JSONObject {
-        val list = JSONArray().put(
-            JSONObject().apply {
+        val list = JSONArray().apply {
+            put(JSONObject().apply {
                 put("uri", SCREEN_RESOURCE_URI)
                 put("name", "Current Screen Snapshot")
-                put("description", "Read-only compact snapshot of visible non-sensitive UI labels.")
+                put("description", "Compact read-only snapshot of visible non-sensitive UI labels.")
                 put("mimeType", "text/plain")
-            }
-        )
+            })
+            put(JSONObject().apply {
+                put("uri", STATS_RESOURCE_URI)
+                put("name", "Token Usage & Mode Stats")
+                put("description", "Estimated session tokens and active Token Saver/Deep mode.")
+                put("mimeType", "application/json")
+            })
+        }
         return JSONObject().put("resources", list)
     }
 
-    fun resourceReadResult(uri: String, text: String): JSONObject = JSONObject().apply {
+    fun resourceReadResult(uri: String, text: String, mime: String = "text/plain"): JSONObject = JSONObject().apply {
         put("contents", JSONArray().put(
-            JSONObject()
-                .put("uri", uri)
-                .put("mimeType", "text/plain")
-                .put("text", text)
+            JSONObject().put("uri", uri).put("mimeType", mime).put("text", text)
         ))
     }
 

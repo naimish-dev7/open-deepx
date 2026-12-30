@@ -49,18 +49,20 @@ jobs:
       - name: Publish GitHub Release APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.0.0-jarvis-final
-          name: OpenDeepX v4.0.0 (Jarvis Wake Word + Liquid Glass Master Control)
+          tag_name: v4.0.0-mark3
+          name: OpenDeepX v4.0.0 Mark III (3D Fireball + Holo Figure + Super MCP)
           make_latest: true
           draft: false
           prerelease: false
           body: |
             Automated pure-Kotlin APK build from `${{ github.sha }}`.
 
-            ### What's New (Final Plan v4.0.0)
-            - **Always-On Background Wake-Word (`WakeWordService.kt`)** — works across **other apps** (`"Wake up daddy's home"`, `"Hey Jarvis"`, `"Jarvis"`, plus editable custom phrases). Pops up the glowing Liquid Glass floating orb HUD, fires haptic + chime, speaks TTS greeting, executes inline commands (`open youtube`, `scroll down`, `go home`, `go back`, `recents`, `pause banking`), or launches Live Voice hands-free.
-            - **One-Tap `WAKE` Pill** in the top cockpit bar + `"Test Wake Word"` button & notification quick-action (`WAKE NOW`).
-            - **Liquid Glass Slider — Master Phone Control Deck**: live Media Volume, Screen Brightness (w/ safe `WRITE_SETTINGS` shortcut), Gesture/Scroll Pace, Wake Cooldown, Glass Glow/Frost, Reactor Orb Scale, Voice Speed, and Screen Token Budget — plus 8 real quick-control buttons (`Back`, `Home`, `Recents`, `Scroll ↓`, `Scroll ↑`, `Test Wake`, `Bank Pause`, `STOP ALL`).
-            - **100% Pure Kotlin** (`0` `.java` files), strict `127.0.0.1` MCP Bearer server for `agy`, and Banking-Safe Shield.
+            ### Mark III Highlights
+            - **3D Reactive Fireball (`Fireball3D.kt`)** — Fibonacci-sphere flame particles, 4 swirling 3D plasma ribbons, optional API 33+ AGSL heat shader, drag-to-spin momentum, and directional plasma jet while acting.
+            - **3D Blinking/Talking Holo Figure (`HoloFigure3D.kt`)** — original angular armored bust mesh, randomized visor blinking, talking jaw dip + harmonic voice bars, chest core pulse, head-turn target tracking, and visor scanline sweep.
+            - **Zero-Emoji Clean UI & Organized Settings** — fixed duplicate Armed badge, fixed Auto Navigate edge clip, multiline Wake Phrases, geometric Shield icon, live 3D Preview button, 7 visual toggles, Accent Palette & Graphics Quality selectors.
+            - **Super Screen Control (MIT OpenPhoneUse patterns)** — indexed UI tree, `tap_node`, `double_tap`, `long_press`, `drag`, clipboard paste + `ACTION_IME_ENTER` fallback, API 30+ Deep Mode screenshot, post-action hash verification & retry.
+            - **18 Pure-Kotlin MCP Tools + 2 Resources** (`127.0.0.1:8765`, Bearer auth).
+            - **Gemini 3.8 Flash default** + editable model ID + `Fetch Models` + fallback chain (`Gemini -> OpenRouter :free -> Groq`).
           files: |
             app/build/outputs/apk/debug/app-debug.apk

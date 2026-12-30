@@ -12,8 +12,8 @@ android {
         applicationId = "com.naimish.opendeepx"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "4.0.0-jarvis-final"
+        versionCode = 5
+        versionName = "4.0.0-mark3"
     }
 
     buildTypes {
