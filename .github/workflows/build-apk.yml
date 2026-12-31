@@ -49,20 +49,22 @@ jobs:
       - name: Publish GitHub Release APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v5.0.0-jarvis-live
-          name: OpenDeepX v5.0.0 (Gemini Live PCM + Movie Jarvis HUD)
+          tag_name: v6.0.0-master
+          name: OpenDeepX v6.0.0 Master Edition (Pure Kotlin Autonomous Agent)
           make_latest: true
           draft: false
           prerelease: false
           body: |
             Automated pure-Kotlin APK build from `${{ github.sha }}`.
 
-            ### V5 Highlights
-            - **Real Full-Duplex Gemini Live Voice (`LiveVoiceService.kt`)** — streaming `AudioTrack` PCM playback (`24kHz` default, dynamically parsed from `mimeType`), `16kHz` `AudioRecord` mic capture with `AcousticEchoCanceler` + `NoiseSuppressor`, audio-only `responseModalities: ["AUDIO"]`, normalized `models/` prefix, binary/text WS frame parsing, real chunk RMS syncing 3D Fireball/Holo Figure, and barge-in flush.
-            - **Live Voice Diagnostics Card** — exact WebSocket state (`CONNECTING`/`SETUP_SENT`/`READY`/`AUDIO_RX`/`CLOSED`/`ERROR`), close code, PCM RX/MIC TX counters, active sample rate/voice/model, expandable full error JSON with Copy, plus separate `Test Live Voice (Gemini)` and `Test Offline Greeting (Android TTS)` buttons.
-            - **Honest Per-Provider Testing** — separate `Test Gemini` and `Test Custom / Groq` buttons with `allowFallback = false` and expandable full HTTP error body.
-            - **Procedural Sci-Fi Micro-SFX (`JarvisSfx.kt`)** — pure-Kotlin synthesized `WAKE_CHIME`, `LISTEN_TICK`, `ACTION_LOCK`, `STANDBY_DOWN`, and `ALERT_SOFT` (zero MP3/WAV assets, toggle + volume slider, auto-muted during Banking Pause).
-            - **Full-Screen Jarvis Cinema HUD (`JarvisCinemaHud.kt`)** — calm obsidian stage, corner clock/battery/WS telemetry, live RMS audio bar, fading spoken caption, Shield toggle, swipe-up exit, and optional launch-in-Jarvis mode.
-            - **JARVIS Persona & Live Telemetry (`DeviceTelemetry.kt`)** — editable Honorific, Persona Style (`Cinematic Concise` / `Balanced Hinglish` / `Direct Minimal`), compact ~35-token device snapshot, zero emojis, 100% pure Kotlin.
+            ### V6 Master Edition Highlights
+            - **On-Screen Holographic Agent Cursor (`ActionCursorOverlay.kt`)** — non-touchable full-screen overlay drawing animated cyan targeting reticles, rotating lock brackets, expanding ripples, and luminous vector swipe/drag/scroll trails over ANY app during hands-free control (plus live Test Cursor button in Settings).
+            - **Autonomous Multi-Step Agent Loop (`AgentExecutor.kt`)** — real phone-control tool execution loop across all 5 AI providers (up to 8 configurable steps) with conversation history window, SafetyGuard banking/password gates, confirmation dialogs, live progress badge, and instant Stop abort button.
+            - **Zero-Token Offline Command Engine (`LocalCommandEngine.kt`)** — instant local execution for app launches, nav, scrolling, volume %, brightness %, battery/time/status, banking pause, emergency stop, and Jarvis Cinema Mode without spending API quota.
+            - **Gemini Live Native Function Calling (`LiveVoiceService.kt`)** — `tools.functionDeclarations` (`screen_read`, `screen_tap`, `screen_scroll`, `screen_type`, `nav_action`, `open_app`, `set_volume`, `device_status`, `pause_banking`) with `toolCall`/`toolResponse` handling, `LiveDiagState` tool/transcript telemetry, streaming `AudioTrack` PCM, `16kHz` AEC/NS mic capture, and barge-in.
+            - **Wake Word Mic Contention Fix (`WakeWordService.kt`)** — yields microphone cleanly while `LiveVoiceService` is active and auto-rearms afterward.
+            - **Atomic Local Persistence (`LocalStore.kt`)** — persists chat messages, session history, and custom saved routines atomically across restarts + redacted Diagnostics JSON export (zero leaked keys/tokens).
+            - **Upgraded Floating Pill & Cinema HUD (`FloatingHudManager.kt`, `JarvisCinemaHud.kt`)** — live audio-reactive 5-bar waveform pill over other apps (tap to open cockpit), rotating arc-reactor precision tick ring, quick Orb/Holo hero swap, network/battery/tool badges, and markdown-clean rich chat formatting with one-tap Speak.
+            - **19 Pure-Kotlin MCP Tools + 3 Resources** (`device_telemetry` + `opendeepx://device/telemetry`, loopback `127.0.0.1:8765`, Bearer auth).
           files: |
             app/build/outputs/apk/debug/app-debug.apk

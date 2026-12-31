@@ -1,6 +1,7 @@
 package com.naimish.opendeepx.ui
 
 import android.content.Intent
+import android.speech.tts.TextToSpeech
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -49,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -77,7 +79,11 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.naimish.opendeepx.OpenDeepXApp
 import com.naimish.opendeepx.accessibility.OpenDeepXAccessibilityService
+import com.naimish.opendeepx.ai.AgentExecutor
 import com.naimish.opendeepx.ai.AiRouter
+import com.naimish.opendeepx.ai.LocalCommandEngine
+import com.naimish.opendeepx.data.LocalStore
+import com.naimish.opendeepx.mcp.McpServerService
 import com.naimish.opendeepx.model.AgentStateHub
 import com.naimish.opendeepx.model.AgentStep
 import com.naimish.opendeepx.model.ChatMessage
@@ -93,6 +99,7 @@ import com.naimish.opendeepx.ui.visual.HeroVisualStyle
 import com.naimish.opendeepx.ui.visual.HoloFigure3D
 import com.naimish.opendeepx.voice.LiveVoiceService
 import com.naimish.opendeepx.voice.WakeWordService
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -141,8 +148,25 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
     var activeProvider by remember { mutableStateOf(prefs.activeProvider) }
     var modelSheetOpen by remember { mutableStateOf(false) }
     var isSending by remember { mutableStateOf(false) }
+    var progressLabel by remember { mutableStateOf("") }
+    var activeChatJob by remember { mutableStateOf<Job?>(null) }
     var lastErrorBanner by remember { mutableStateOf<String?>(null) }
     var jarvisMode by remember { mutableStateOf(prefs.launchInJarvisMode) }
+    var ttsReady by remember { mutableStateOf(false) }
+
+    val replyTts = remember {
+        var inst: TextToSpeech? = null
+        inst = TextToSpeech(context.applicationContext) { st ->
+            if (st == TextToSpeech.SUCCESS) {
+                runCatching { inst?.language = Locale.US }
+                ttsReady = true
+            }
+        }
+        inst
+    }
+    DisposableEffect(replyTts) {
+        onDispose { runCatching { replyTts.stop(); replyTts.shutdown() } }
+    }
 
     val pausedForBanking by AgentStateHub.pausedForBanking.collectAsState()
     val stopKillSwitch by AgentStateHub.stopKillSwitch.collectAsState()
@@ -161,15 +185,46 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
         }
     }
 
-    val messages = remember { mutableStateListOf<ChatMessage>() }
-    val history = remember { mutableStateListOf<HistoryEntry>() }
-    val savedPrompts = remember {
-        mutableStateListOf(
-            SavedPrompt("read_screen", "Read Screen", "Read the current screen or PDF line by line and explain clearly.", "READ"),
-            SavedPrompt("voice_comp", "Voice Chat", "Switch smoothly between Hindi/Hinglish, Urdu, Bangla, Nepali, or English.", "VOICE"),
-            SavedPrompt("auto_nav", "Auto Navigate", "Scroll this feed and summarize the key points cleanly.", "NAV"),
-            SavedPrompt("draft_reply", "Draft Reply", "Draft a short polite reply. Ask confirmation before tapping Send.", "SAFE")
-        )
+    val persisted = remember { LocalStore.load(context) }
+    val messages = remember { mutableStateListOf<ChatMessage>().apply { addAll(persisted.messages) } }
+    val history = remember { mutableStateListOf<HistoryEntry>().apply { addAll(persisted.history) } }
+    val savedPrompts = remember { mutableStateListOf<SavedPrompt>().apply { addAll(persisted.savedPrompts) } }
+
+    fun persistStore() {
+        val msgCopy = messages.toList()
+        val histCopy = history.toList()
+        val savedCopy = savedPrompts.toList()
+        scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            LocalStore.save(context.applicationContext, msgCopy, histCopy, savedCopy)
+        }
+    }
+
+    fun speakReply(rawText: String) {
+        val clean = AiRouter.cleanForSpeech(rawText).take(420)
+        if (clean.isBlank()) return
+        if (AgentStateHub.liveConnected.value) {
+            ContextCompat.startForegroundService(
+                context,
+                Intent(context, LiveVoiceService::class.java)
+                    .setAction(LiveVoiceService.ACTION_SEND_TEXT)
+                    .putExtra(LiveVoiceService.EXTRA_MESSAGE, "Read this aloud briefly and calmly: $clean")
+            )
+        } else if (ttsReady) {
+            runCatching {
+                replyTts.setSpeechRate(prefs.voiceSpeed.coerceIn(0.75f, 1.4f))
+                replyTts.speak(clean, TextToSpeech.QUEUE_FLUSH, null, "reply_speak")
+            }
+        }
+    }
+
+    fun stopGeneration() {
+        activeChatJob?.cancel()
+        activeChatJob = null
+        isSending = false
+        progressLabel = ""
+        AgentStateHub.setStopKillSwitch(true)
+        AgentStateHub.setHud(VoiceHudState.IDLE, "Stopped")
+        AgentVisualHub.setMode(AgentVisualMode.IDLE)
     }
 
     fun normalizeWake(s: String): String =
@@ -184,10 +239,12 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
         if (clean.isEmpty() || isSending) return
         lastErrorBanner = null
         AgentStateHub.setStopKillSwitch(false)
+        val priorTurns = AiRouter.turnsFromMessages(messages.toList(), prefs.historyWindow)
         messages.add(ChatMessage(isUser = true, text = clean))
+        persistStore()
         selectedTab = 0
 
-        // Local Wake Intercept: match wake phrases BEFORE calling any cloud LLM (0 API tokens!)
+        // 1. Local Wake Intercept (0 API tokens!)
         val normInput = normalizeWake(clean)
         val phrases = prefs.wakePhrasesCsv.split(",").map { normalizeWake(it) }.filter { it.isNotBlank() }
         val wakeMatched = phrases.firstOrNull { normInput == it || (normInput.startsWith(it) && normInput.length <= it.length + 14) }
@@ -200,12 +257,11 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                 ChatMessage(
                     isUser = false,
                     text = prefs.wakeGreeting,
-                    steps = listOf(
-                        AgentStep("Local Wake Intercept", "Matched \"$wakeMatched\" (0 API tokens)", "OK")
-                    ),
+                    steps = listOf(AgentStep("Local Wake Intercept", "Matched \"$wakeMatched\" (0 API tokens)", "OK")),
                     estimatedTokens = 0
                 )
             )
+            persistStore()
             scope.launch {
                 delay(2400L)
                 AgentVisualHub.setSpeechLevel(0f)
@@ -215,49 +271,67 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
             return
         }
 
+        // 2. Offline Instant Command Engine (0 API tokens, zero latency!)
+        val localHit = LocalCommandEngine.tryExecute(context, prefs, clean)
+        if (localHit != null) {
+            JarvisSfx.play(JarvisSfx.Effect.LISTEN_TICK)
+            messages.add(
+                ChatMessage(
+                    isUser = false,
+                    text = localHit.reply,
+                    steps = localHit.steps,
+                    estimatedTokens = 0
+                )
+            )
+            history.add(0, HistoryEntry(title = clean.take(48), provider = "Local (0 tok)", stepCount = localHit.steps.size))
+            persistStore()
+            localHit.enterJarvisMode?.let { jarvisMode = it }
+            if (localHit.stopAllServices) {
+                context.stopService(Intent(context, LiveVoiceService::class.java))
+                context.stopService(Intent(context, WakeWordService::class.java))
+                context.stopService(Intent(context, McpServerService::class.java))
+            }
+            return
+        }
+
+        // 3. Autonomous Multi-Step Agent Tool Loop across all 5 providers
         isSending = true
+        progressLabel = "Thinking..."
         AgentStateHub.setHud(VoiceHudState.THINKING, "Thinking...")
         AgentVisualHub.setMode(AgentVisualMode.THINKING, activeProvider.label)
 
-        scope.launch {
-            val steps = mutableListOf<AgentStep>()
-            val snap = OpenDeepXAccessibilityService.instance?.captureCompactSnapshot()
-            val screenCtx = when {
-                snap == null -> "[Accessibility off — no screen context]"
-                snap.isBanking -> "[REDACTED: Banking/UPI app]"
-                snap.hasPasswordField -> "[REDACTED: Password field detected]"
-                else -> "pkg=${snap.packageName}\n${snap.compactText}"
-            }
-            steps.add(
-                AgentStep(
-                    "Capture trimmed screen",
-                    if (snap == null) "Accessibility off" else "${snap.compactText.length} chars (${snap.packageName.ifBlank { "active" }})",
-                    if (snap?.isBanking == true || snap?.hasPasswordField == true) "BLOCKED" else "OK"
-                )
+        activeChatJob = scope.launch {
+            val result = AgentExecutor.run(
+                context = context,
+                prefs = prefs,
+                userMessage = clean,
+                history = priorTurns,
+                provider = activeProvider,
+                onStep = { /* streamed inside result */ },
+                onProgress = { label -> progressLabel = label }
             )
-            val modelLabel = if (activeProvider == ProviderType.GEMINI) prefs.geminiModelId else if (activeProvider == ProviderType.CUSTOM) prefs.customModelId else activeProvider.defaultModel
-            steps.add(AgentStep("Route to ${activeProvider.label}", modelLabel, "OK"))
-
-            val reply = AiRouter.chat(prefs, clean, screenCtx, activeProvider)
-            if (!reply.ok) {
-                lastErrorBanner = "HTTP ${reply.httpCode} on ${activeProvider.label}: ${reply.text}"
+            if (!result.ok) {
+                lastErrorBanner = "HTTP ${result.httpCode} on ${activeProvider.label}: ${result.finalText}"
                 JarvisSfx.play(JarvisSfx.Effect.ALERT_SOFT)
-                AgentVisualHub.setMode(AgentVisualMode.ERROR, "http_${reply.httpCode}")
+                AgentVisualHub.setMode(AgentVisualMode.ERROR, "http_${result.httpCode}")
             } else {
                 AgentVisualHub.setMode(AgentVisualMode.SPEAKING, "reply")
                 AgentVisualHub.setSpeechLevel(0.7f)
             }
-            steps.add(
-                AgentStep(
-                    "Response received",
-                    "${reply.providerUsed} (HTTP ${reply.httpCode})",
-                    if (reply.ok) "OK" else "ERR"
+            messages.add(
+                ChatMessage(
+                    isUser = false,
+                    text = result.finalText,
+                    steps = result.steps,
+                    estimatedTokens = result.totalTokens
                 )
             )
-            messages.add(ChatMessage(isUser = false, text = reply.text, steps = steps, estimatedTokens = reply.estimatedTokens))
-            history.add(0, HistoryEntry(title = clean.take(48), provider = activeProvider.label, stepCount = steps.size))
-            AgentStateHub.setHud(VoiceHudState.IDLE, if (reply.ok) "Ready" else "Error")
+            history.add(0, HistoryEntry(title = clean.take(48), provider = activeProvider.label, stepCount = result.steps.size))
+            persistStore()
+            AgentStateHub.setHud(VoiceHudState.IDLE, if (result.ok) "Ready" else "Error")
             isSending = false
+            progressLabel = ""
+            activeChatJob = null
             delay(1600L)
             AgentVisualHub.setSpeechLevel(0f)
             if (!pausedForBanking) AgentVisualHub.setMode(AgentVisualMode.IDLE)
@@ -410,11 +484,14 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                             messages = messages,
                             savedPresets = savedPrompts,
                             isSending = isSending,
+                            progressLabel = progressLabel,
                             errorBanner = lastErrorBanner,
                             onDismissError = { lastErrorBanner = null },
                             onSwitchModel = { modelSheetOpen = true },
-                            onClearChat = { messages.clear(); lastErrorBanner = null },
+                            onClearChat = { messages.clear(); lastErrorBanner = null; persistStore() },
                             onSend = ::sendPrompt,
+                            onStopGeneration = ::stopGeneration,
+                            onSpeakReply = ::speakReply,
                             onToggleLive = ::toggleLiveVoice,
                             onSelectDualTab = { tabStyle ->
                                 AgentVisualHub.update { it.copy(activeDualTab = tabStyle) }
@@ -424,8 +501,8 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                             history = history,
                             glassIntensity = glassIntensity,
                             onRerun = ::sendPrompt,
-                            onDelete = { history.remove(it) },
-                            onClearAll = { history.clear() }
+                            onDelete = { history.remove(it); persistStore() },
+                            onClearAll = { history.clear(); persistStore() }
                         )
                         2 -> SavedScreen(
                             saved = savedPrompts,
@@ -433,6 +510,7 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                             onRun = ::sendPrompt,
                             onAddCustom = { title, prompt ->
                                 savedPrompts.add(0, SavedPrompt("custom_${System.nanoTime()}", title.trim(), prompt.trim(), "CUSTOM"))
+                                persistStore()
                             }
                         )
                         3 -> SettingsScreen(
@@ -442,7 +520,13 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                                 prefs.activeProvider = it
                             },
                             onRequestMicPermission = onRequestMicPermission,
-                            onEnterJarvisMode = { jarvisMode = true }
+                            onEnterJarvisMode = { jarvisMode = true },
+                            onClearAllStorage = {
+                                messages.clear()
+                                history.clear()
+                                LocalStore.clearAll(context)
+                                lastErrorBanner = null
+                            }
                         )
                     }
                 }
@@ -472,6 +556,16 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                 onToggleBanking = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     AgentStateHub.setPausedForBanking(!pausedForBanking)
+                },
+                onSwapHero = {
+                    val cur = when (visual.heroStyle) {
+                        HeroVisualStyle.FIREBALL -> HeroVisualStyle.FIREBALL
+                        HeroVisualStyle.HOLO_FIGURE -> HeroVisualStyle.HOLO_FIGURE
+                        HeroVisualStyle.DUAL_SWITCH -> visual.activeDualTab
+                    }
+                    val next = if (cur == HeroVisualStyle.FIREBALL) HeroVisualStyle.HOLO_FIGURE else HeroVisualStyle.FIREBALL
+                    AgentVisualHub.update { it.copy(heroStyle = HeroVisualStyle.DUAL_SWITCH, activeDualTab = next) }
+                    prefs.heroVisualStyle = HeroVisualStyle.DUAL_SWITCH
                 },
                 onToggleLive = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -634,7 +728,7 @@ private fun LaunchSplashOverlay(visual: com.naimish.opendeepx.ui.visual.AgentVis
             Spacer(Modifier.height(16.dp))
             Text("OpenDeepX", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(4.dp))
-            Text("V5  |  Pure Kotlin", style = MaterialTheme.typography.labelSmall, color = DeepXColors.InkSoft)
+            Text("V6 Master  |  Pure Kotlin", style = MaterialTheme.typography.labelSmall, color = DeepXColors.InkSoft)
         }
     }
 }

@@ -171,6 +171,23 @@ class AgentPrefs(context: Context) {
         get() = sp.getBoolean("launch_in_jarvis_mode", false)
         set(value) = sp.edit().putBoolean("launch_in_jarvis_mode", value).apply()
 
+    // V6 Master Edition: Visual Cursor Overlay, Autonomous Agent Loop & Live Tool Calling
+    var showAgentCursor: Boolean
+        get() = sp.getBoolean("show_agent_cursor", true)
+        set(value) = sp.edit().putBoolean("show_agent_cursor", value).apply()
+
+    var autonomousToolLoop: Boolean
+        get() = sp.getBoolean("autonomous_tool_loop", true)
+        set(value) = sp.edit().putBoolean("autonomous_tool_loop", value).apply()
+
+    var maxAgentSteps: Int
+        get() = sp.getInt("max_agent_steps", 5).coerceIn(1, 8)
+        set(value) = sp.edit().putInt("max_agent_steps", value.coerceIn(1, 8)).apply()
+
+    var liveToolCallingEnabled: Boolean
+        get() = sp.getBoolean("live_tool_calling_enabled", true)
+        set(value) = sp.edit().putBoolean("live_tool_calling_enabled", value).apply()
+
     var languageProfile: String
         get() = sp.getString("language_profile", "Auto (Hindi/Hinglish/Urdu/Bangla/Nepali/EN + 70)") ?: "English"
         set(value) = sp.edit().putString("language_profile", value).apply()

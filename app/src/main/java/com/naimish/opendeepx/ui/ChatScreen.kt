@@ -73,7 +73,10 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -101,11 +104,14 @@ fun ChatScreen(
     messages: List<ChatMessage>,
     savedPresets: List<SavedPrompt>,
     isSending: Boolean,
+    progressLabel: String,
     errorBanner: String?,
     onDismissError: () -> Unit,
     onSwitchModel: () -> Unit,
     onClearChat: () -> Unit,
     onSend: (String) -> Unit,
+    onStopGeneration: () -> Unit,
+    onSpeakReply: (String) -> Unit,
     onToggleLive: () -> Unit,
     onSelectDualTab: (HeroVisualStyle) -> Unit
 ) {
@@ -354,11 +360,12 @@ fun ChatScreen(
                         msg = msg,
                         visual = visual,
                         glassIntensity = glassIntensity,
-                        onCopy = { copyMessage(msg.text) }
+                        onCopy = { copyMessage(msg.text) },
+                        onSpeak = { onSpeakReply(msg.text) }
                     )
                 }
                 if (isSending) {
-                    item { ThinkingDotsBubble(glassIntensity, visual.palette.primary) }
+                    item { ThinkingDotsBubble(glassIntensity, visual.palette.primary, progressLabel) }
                 }
             }
         }
@@ -367,11 +374,13 @@ fun ChatScreen(
             draft = draft,
             assistantName = assistantName,
             listening = hudState == VoiceHudState.LISTENING,
+            isSending = isSending,
             accent = visual.palette.primary,
             glassIntensity = glassIntensity,
             onDraftChange = { draft = it },
             onOpenPresets = { presetSheetOpen = true },
             onToggleLive = onToggleLive,
+            onStopGeneration = onStopGeneration,
             onSend = {
                 if (draft.isNotBlank()) {
                     val text = draft
@@ -458,12 +467,57 @@ private fun ActionGridCard(
     }
 }
 
+private fun formatCleanMarkdown(raw: String, accent: Color): AnnotatedString =
+    buildAnnotatedString {
+        var i = 0
+        while (i < raw.length) {
+            when {
+                raw.startsWith("**", i) -> {
+                    val end = raw.indexOf("**", i + 2)
+                    if (end > i + 2) {
+                        val inner = raw.substring(i + 2, end)
+                        val startIdx = length
+                        append(inner)
+                        addStyle(SpanStyle(fontWeight = FontWeight.SemiBold, color = DeepXColors.Ink), startIdx, length)
+                        i = end + 2
+                    } else {
+                        append(raw[i]); i++
+                    }
+                }
+                raw[i] == '`' -> {
+                    val end = raw.indexOf('`', i + 1)
+                    if (end > i + 1) {
+                        val inner = raw.substring(i + 1, end)
+                        val startIdx = length
+                        append(inner)
+                        addStyle(
+                            SpanStyle(
+                                fontFamily = FontFamily.Monospace,
+                                color = accent,
+                                background = Color.White.copy(alpha = 0.08f)
+                            ),
+                            startIdx,
+                            length
+                        )
+                        i = end + 1
+                    } else {
+                        append(raw[i]); i++
+                    }
+                }
+                else -> {
+                    append(raw[i]); i++
+                }
+            }
+        }
+    }
+
 @Composable
 private fun ChatBubbleCard(
     msg: ChatMessage,
     visual: AgentVisualTelemetry,
     glassIntensity: Float,
-    onCopy: () -> Unit
+    onCopy: () -> Unit,
+    onSpeak: () -> Unit
 ) {
     var visible by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
@@ -540,10 +594,29 @@ private fun ChatBubbleCard(
                             .padding(horizontal = 14.dp, vertical = padV)
                     ) {
                         Column {
-                            Text(msg.text, style = MaterialTheme.typography.bodyMedium)
-                            Spacer(Modifier.height(4.dp))
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                Text(msg.timestamp, color = DeepXColors.InkDim, fontFamily = FontFamily.Monospace, fontSize = 9.5.sp)
+                            Text(formatCleanMarkdown(msg.text, visual.palette.primary), style = MaterialTheme.typography.bodyMedium)
+                            Spacer(Modifier.height(5.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Text(msg.timestamp, color = DeepXColors.InkDim, fontFamily = FontFamily.Monospace, fontSize = 9.5.sp)
+                                    Text(
+                                        "Speak",
+                                        color = visual.palette.primary.copy(alpha = 0.85f),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.clickable { onSpeak() }
+                                    )
+                                    Text(
+                                        "Copy",
+                                        color = DeepXColors.InkSoft,
+                                        fontSize = 10.sp,
+                                        modifier = Modifier.clickable { onCopy() }
+                                    )
+                                }
                                 if (visual.showTokenBadges) {
                                     Text(
                                         text = if (msg.estimatedTokens == 0) "0 tok (local)" else "~${msg.estimatedTokens} tok",
@@ -585,7 +658,7 @@ private fun StepTimelineRow(step: AgentStep, isLast: Boolean) {
 }
 
 @Composable
-private fun ThinkingDotsBubble(glassIntensity: Float, accent: Color) {
+private fun ThinkingDotsBubble(glassIntensity: Float, accent: Color, progressLabel: String) {
     val infinite = rememberInfiniteTransition(label = "dots")
     val phase by infinite.animateFloat(0f, 3f, infiniteRepeatable(tween(900, easing = LinearEasing), RepeatMode.Restart), label = "dp")
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -598,13 +671,25 @@ private fun ThinkingDotsBubble(glassIntensity: Float, accent: Color) {
         Box(
             modifier = Modifier
                 .liquidGlass(RoundedCornerShape(6.dp, 20.dp, 20.dp, 20.dp), glassIntensity, false, 3.dp)
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                for (i in 0..2) {
-                    val dist = kotlin.math.abs(phase - i)
-                    val a = 1f - dist.coerceAtMost(1f) * 0.65f
-                    Box(modifier = Modifier.size(7.dp).graphicsLayer { alpha = a }.clip(CircleShape).background(accent))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    for (i in 0..2) {
+                        val dist = kotlin.math.abs(phase - i)
+                        val a = 1f - dist.coerceAtMost(1f) * 0.65f
+                        Box(modifier = Modifier.size(6.dp).graphicsLayer { alpha = a }.clip(CircleShape).background(accent))
+                    }
+                }
+                if (progressLabel.isNotBlank()) {
+                    Text(
+                        text = progressLabel,
+                        color = DeepXColors.InkSoft,
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 10.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
             }
         }
@@ -616,11 +701,13 @@ private fun MorphingGlassInputDock(
     draft: String,
     assistantName: String,
     listening: Boolean,
+    isSending: Boolean,
     accent: Color,
     glassIntensity: Float,
     onDraftChange: (String) -> Unit,
     onOpenPresets: () -> Unit,
     onToggleLive: () -> Unit,
+    onStopGeneration: () -> Unit,
     onSend: () -> Unit
 ) {
     val infinite = rememberInfiniteTransition(label = "micPulse")
@@ -683,20 +770,38 @@ private fun MorphingGlassInputDock(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(CircleShape)
-                    .background(Brush.linearGradient(listOf(accent, DeepXColors.ElectricBlue)))
-                    .clickable { if (hasText) onSend() else onToggleLive() }
-            ) {
-                AnimatedContent(
-                    targetState = hasText,
-                    transitionSpec = { (scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(tween(140))) togetherWith (scaleOut(tween(100)) + fadeOut(tween(100))) },
-                    label = "ctaMorph"
-                ) { typing ->
-                    Icon(
-                        imageVector = if (typing) DeepXIcons.Send else DeepXIcons.Waveform,
-                        contentDescription = if (typing) "Send" else "Live voice",
-                        tint = Color(0xFF04101C),
-                        modifier = Modifier.size(20.dp)
+                    .background(
+                        if (isSending) Brush.linearGradient(listOf(DeepXColors.CoralStop, Color(0xFFE11D48)))
+                        else Brush.linearGradient(listOf(accent, DeepXColors.ElectricBlue))
                     )
+                    .clickable {
+                        when {
+                            isSending -> onStopGeneration()
+                            hasText -> onSend()
+                            else -> onToggleLive()
+                        }
+                    }
+            ) {
+                if (isSending) {
+                    Box(
+                        modifier = Modifier
+                            .size(13.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color(0xFF0A0609))
+                    )
+                } else {
+                    AnimatedContent(
+                        targetState = hasText,
+                        transitionSpec = { (scaleIn(spring(dampingRatio = 0.65f)) + fadeIn(tween(140))) togetherWith (scaleOut(tween(100)) + fadeOut(tween(100))) },
+                        label = "ctaMorph"
+                    ) { typing ->
+                        Icon(
+                            imageVector = if (typing) DeepXIcons.Send else DeepXIcons.Waveform,
+                            contentDescription = if (typing) "Send" else "Live voice",
+                            tint = Color(0xFF04101C),
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }

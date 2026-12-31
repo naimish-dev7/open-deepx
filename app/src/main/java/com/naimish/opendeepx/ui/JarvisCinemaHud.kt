@@ -50,6 +50,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.input.pointer.pointerInput
@@ -86,6 +88,7 @@ fun JarvisCinemaHud(
     pausedForBanking: Boolean,
     orbScale: Float,
     onToggleBanking: () -> Unit,
+    onSwapHero: () -> Unit,
     onToggleLive: () -> Unit,
     onStopLive: () -> Unit,
     onExit: () -> Unit
@@ -151,6 +154,15 @@ fun JarvisCinemaHud(
         animationSpec = infiniteRepeatable(tween(2200, easing = FastOutSlowInEasing), RepeatMode.Restart),
         label = "wavePhase"
     )
+    val ringAngle by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            tween(durationMillis = if (liveActive) 18000 else 36000, easing = androidx.compose.animation.core.LinearEasing),
+            RepeatMode.Restart
+        ),
+        label = "ringAngle"
+    )
 
     Box(
         modifier = Modifier
@@ -176,18 +188,69 @@ fun JarvisCinemaHud(
             .statusBarsPadding()
             .navigationBarsPadding()
     ) {
-        // Subtle ambient core halo behind 3D hero
+        // Subtle ambient core halo + rotating precision arc-reactor tick ring
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val cx = size.width * 0.5f
+            val cy = size.height * 0.46f
             val haloAlpha = (0.10f + smoothLevel * 0.22f).coerceAtMost(0.36f)
             drawCircle(
                 brush = Brush.radialGradient(
                     colors = listOf(accent.copy(alpha = haloAlpha), Color.Transparent),
-                    center = Offset(size.width * 0.5f, size.height * 0.44f),
+                    center = Offset(cx, cy),
                     radius = size.minDimension * (0.48f + smoothLevel * 0.14f)
                 ),
                 radius = size.minDimension * 0.62f,
-                center = Offset(size.width * 0.5f, size.height * 0.44f)
+                center = Offset(cx, cy)
             )
+            if (!visual.reducedMotion) {
+                val rOuter = size.minDimension * (0.40f + smoothLevel * 0.025f)
+                val rInner = size.minDimension * 0.35f
+                val alphaRing = (0.11f + smoothLevel * 0.22f).coerceAtMost(0.35f)
+                drawCircle(
+                    color = accent.copy(alpha = alphaRing * 0.55f),
+                    radius = rOuter,
+                    center = Offset(cx, cy),
+                    style = Stroke(width = 1.2f)
+                )
+                rotate(degrees = ringAngle, pivot = Offset(cx, cy)) {
+                    drawArc(
+                        color = accent.copy(alpha = alphaRing),
+                        startAngle = 0f,
+                        sweepAngle = 72f,
+                        useCenter = false,
+                        topLeft = Offset(cx - rOuter, cy - rOuter),
+                        size = Size(rOuter * 2f, rOuter * 2f),
+                        style = Stroke(width = 2.4f, cap = StrokeCap.Round)
+                    )
+                    drawArc(
+                        color = accent.copy(alpha = alphaRing),
+                        startAngle = 180f,
+                        sweepAngle = 72f,
+                        useCenter = false,
+                        topLeft = Offset(cx - rOuter, cy - rOuter),
+                        size = Size(rOuter * 2f, rOuter * 2f),
+                        style = Stroke(width = 2.4f, cap = StrokeCap.Round)
+                    )
+                }
+                rotate(degrees = -ringAngle * 0.6f, pivot = Offset(cx, cy)) {
+                    val ticks = 24
+                    for (t in 0 until ticks) {
+                        val ang = Math.toRadians((t * (360.0 / ticks)))
+                        val major = t % 6 == 0
+                        val len = if (major) 9f else 4.5f
+                        val x1 = cx + (kotlin.math.cos(ang) * rInner).toFloat()
+                        val y1 = cy + (kotlin.math.sin(ang) * rInner).toFloat()
+                        val x2 = cx + (kotlin.math.cos(ang) * (rInner - len)).toFloat()
+                        val y2 = cy + (kotlin.math.sin(ang) * (rInner - len)).toFloat()
+                        drawLine(
+                            color = accent.copy(alpha = if (major) alphaRing * 1.15f else alphaRing * 0.55f),
+                            start = Offset(x1, y1),
+                            end = Offset(x2, y2),
+                            strokeWidth = if (major) 1.8f else 1f
+                        )
+                    }
+                }
+            }
         }
 
         // Top minimal corner telemetry (no borders/boxes)
@@ -199,11 +262,17 @@ fun JarvisCinemaHud(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Top-left: live clock + battery % + charging
+            // Top-left: live clock + battery % + charging + network
             Column {
                 val chg = if (snapshot.charging) " CHG" else ""
+                val netTag = when (snapshot.network) {
+                    "WiFi" -> "WIFI"
+                    "Cellular" -> "CELL"
+                    "Offline" -> "OFF"
+                    else -> "NET"
+                }
                 Text(
-                    text = "${snapshot.clockText}  ${snapshot.batteryPct}%$chg",
+                    text = "${snapshot.clockText}  ${snapshot.batteryPct}%$chg  $netTag",
                     color = Color.White.copy(alpha = 0.72f),
                     fontFamily = FontFamily.Monospace,
                     fontSize = 11.sp,
@@ -229,8 +298,26 @@ fun JarvisCinemaHud(
                 }
             }
 
-            // Top-right: Shield status + tiny Exit button
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            // Top-right: Hero swap + Shield status + tiny Exit button
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    contentAlignment = Alignment.Center,
+                    modifier = Modifier
+                        .height(30.dp)
+                        .clip(RoundedCornerShape(15.dp))
+                        .background(Color.White.copy(alpha = 0.06f))
+                        .clickable { onSwapHero() }
+                        .padding(horizontal = 10.dp)
+                ) {
+                    Text(
+                        text = if (effectiveHero == HeroVisualStyle.FIREBALL) "ORB" else "HOLO",
+                        color = accent.copy(alpha = 0.85f),
+                        fontFamily = FontFamily.Monospace,
+                        fontSize = 9.5.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        letterSpacing = 0.8.sp
+                    )
+                }
                 Box(
                     contentAlignment = Alignment.Center,
                     modifier = Modifier
@@ -306,7 +393,17 @@ fun JarvisCinemaHud(
                 )
             }
 
-            // Single clean status line
+            // Single clean status line + active tool badge
+            if (liveDiag.lastToolName.isNotBlank() && visual.mode == AgentVisualMode.ACTING) {
+                Text(
+                    text = "EXEC ${liveDiag.lastToolName.uppercase()}",
+                    color = accent.copy(alpha = 0.85f),
+                    fontFamily = FontFamily.Monospace,
+                    fontSize = 10.sp,
+                    letterSpacing = 1.1.sp,
+                    modifier = Modifier.padding(bottom = 5.dp)
+                )
+            }
             Text(
                 text = statusText,
                 color = Color.White.copy(alpha = 0.9f),

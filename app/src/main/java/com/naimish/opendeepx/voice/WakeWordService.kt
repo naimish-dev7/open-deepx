@@ -5,8 +5,6 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.media.AudioManager
-import android.media.ToneGenerator
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -109,9 +107,12 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
         if (isDestroyedFlag) return
         if (AgentStateHub.pausedForBanking.value ||
             AgentStateHub.autoPausedBankPkg.value != null ||
-            AgentStateHub.stopKillSwitch.value
+            AgentStateHub.stopKillSwitch.value ||
+            AgentStateHub.liveConnected.value ||
+            AgentStateHub.hudState.value == VoiceHudState.LISTENING ||
+            AgentStateHub.hudState.value == VoiceHudState.SPEAKING
         ) {
-            // Respect Banking-Safe Shield and STOP kill-switch silently
+            // Respect Banking-Safe Shield, STOP kill-switch, and yield microphone to LiveVoiceService!
             scheduleRestart(2200L)
             return
         }
@@ -310,14 +311,6 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
             if (vib?.hasVibrator() == true) {
                 vib.vibrate(VibrationEffect.createOneShot(55L, VibrationEffect.DEFAULT_AMPLITUDE))
             }
-        }
-    }
-
-    private fun playChime() {
-        runCatching {
-            val tg = ToneGenerator(AudioManager.STREAM_MUSIC, 42)
-            tg.startTone(ToneGenerator.TONE_PROP_ACK, 160)
-            mainHandler.postDelayed({ runCatching { tg.release() } }, 320L)
         }
     }
 

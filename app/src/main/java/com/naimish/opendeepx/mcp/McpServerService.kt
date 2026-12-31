@@ -15,6 +15,7 @@ import com.naimish.opendeepx.security.SafetyGuard
 import com.naimish.opendeepx.ui.MainActivity
 import com.naimish.opendeepx.ui.visual.AgentVisualHub
 import com.naimish.opendeepx.ui.visual.AgentVisualMode
+import com.naimish.opendeepx.voice.DeviceTelemetry
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -33,7 +34,7 @@ import java.nio.charset.StandardCharsets
 
 /**
  * Pure-Kotlin HTTP/1.1 + SSE / Streamable HTTP MCP Server bound STRICTLY to 127.0.0.1.
- * Exposes all 18 Super Screen Control tools and 2 resources with Bearer auth (HTTP 401).
+ * Exposes all 19 Super Screen Control tools and 3 resources with Bearer auth (HTTP 401).
  */
 class McpServerService : Service() {
 
@@ -162,7 +163,7 @@ class McpServerService : Service() {
             }
             "ping" -> McpProtocol.okResponse(req.id, JSONObject())
             "tools/list" -> {
-                AgentStateHub.addMcpLog("tools/list", "Allowed", "Listed 18 tools")
+                AgentStateHub.addMcpLog("tools/list", "Allowed", "Listed 19 tools")
                 McpProtocol.okResponse(req.id, McpProtocol.toolsListResult())
             }
             "tools/call" -> {
@@ -183,6 +184,18 @@ class McpServerService : Service() {
                     McpProtocol.STATS_RESOURCE_URI -> {
                         val stats = buildTokenStatsJson().toString()
                         McpProtocol.okResponse(req.id, McpProtocol.resourceReadResult(uri, stats, "application/json"))
+                    }
+                    McpProtocol.TELEMETRY_RESOURCE_URI -> {
+                        val s = DeviceTelemetry.read(this)
+                        val json = JSONObject()
+                            .put("clock", s.clockText)
+                            .put("batteryPct", s.batteryPct)
+                            .put("charging", s.charging)
+                            .put("network", s.network)
+                            .put("foregroundPkg", s.foregroundPkg)
+                            .put("mcpOnline", s.mcpOnline)
+                            .toString()
+                        McpProtocol.okResponse(req.id, McpProtocol.resourceReadResult(uri, json, "application/json"))
                     }
                     else -> McpProtocol.errorResponse(req.id, -32002, "Unknown resource: $uri")
                 }
@@ -212,6 +225,19 @@ class McpServerService : Service() {
                 val s = buildTokenStatsJson().toString()
                 AgentStateHub.addMcpLog(name, "Allowed", "Stats returned")
                 McpProtocol.toolTextResult(s, isError = false)
+            }
+            "device_telemetry" -> {
+                val s = DeviceTelemetry.read(this)
+                val json = JSONObject()
+                    .put("clock", s.clockText)
+                    .put("batteryPct", s.batteryPct)
+                    .put("charging", s.charging)
+                    .put("network", s.network)
+                    .put("foregroundPkg", s.foregroundPkg)
+                    .put("mcpOnline", s.mcpOnline)
+                    .toString()
+                AgentStateHub.addMcpLog(name, "Allowed", "bat=${s.batteryPct}% net=${s.network}")
+                McpProtocol.toolTextResult(json, isError = false)
             }
             "pause_agent" -> {
                 AgentStateHub.setPausedForBanking(true)

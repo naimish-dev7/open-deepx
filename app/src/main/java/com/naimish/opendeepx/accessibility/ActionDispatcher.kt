@@ -157,6 +157,7 @@ object ActionDispatcher {
                 val y = params.optDouble("y", -1.0).toFloat()
                 if (x < 0f || y < 0f) return DispatchResult(false, "Invalid x/y coordinates.")
                 updateTarget(x, y)
+                ActionCursorOverlay.showTap(context, x, y, "TAP")
                 val ok = svc?.dispatchTap(x, y) ?: false
                 DispatchResult(ok, if (ok) "Tapped (${x.toInt()}, ${y.toInt()})" else "Accessibility service not active.")
             }
@@ -166,6 +167,7 @@ object ActionDispatcher {
                 val node = ScreenReader.lastIndexed[id]
                     ?: return DispatchResult(false, "Node id $id not found. Call screen_read first.")
                 updateTarget(node.centerX.toFloat(), node.centerY.toFloat())
+                ActionCursorOverlay.showTap(context, node.centerX.toFloat(), node.centerY.toFloat(), "NODE #$id")
                 val ok = svc?.dispatchTap(node.centerX.toFloat(), node.centerY.toFloat()) ?: false
                 DispatchResult(ok, if (ok) "Tapped node [$id] \"${node.label}\" (${node.centerX},${node.centerY})" else "Accessibility service not active.")
             }
@@ -175,6 +177,7 @@ object ActionDispatcher {
                 val y = params.optDouble("y", -1.0).toFloat()
                 if (x < 0f || y < 0f) return DispatchResult(false, "Invalid x/y coordinates.")
                 updateTarget(x, y)
+                ActionCursorOverlay.showTap(context, x, y, "2X TAP")
                 val ok = svc?.dispatchDoubleTap(x, y) ?: false
                 DispatchResult(ok, if (ok) "Double-tapped (${x.toInt()}, ${y.toInt()})" else "Accessibility service not active.")
             }
@@ -185,6 +188,7 @@ object ActionDispatcher {
                 val ms = params.optLong("ms", 650L)
                 if (x < 0f || y < 0f) return DispatchResult(false, "Invalid x/y coordinates.")
                 updateTarget(x, y)
+                ActionCursorOverlay.showTap(context, x, y, "HOLD ${ms}MS")
                 val ok = svc?.dispatchLongPress(x, y, ms) ?: false
                 DispatchResult(ok, if (ok) "Long-pressed (${x.toInt()}, ${y.toInt()}) ${ms}ms" else "Accessibility service not active.")
             }
@@ -196,6 +200,7 @@ object ActionDispatcher {
                 val y2 = params.optDouble("y2", 0.0).toFloat()
                 val ms = params.optLong("ms", 260L).coerceIn(60L, 2000L)
                 updateTarget(x2, y2)
+                ActionCursorOverlay.showTrail(context, x1, y1, x2, y2, "SWIPE")
                 val ok = svc?.dispatchSwipe(x1, y1, x2, y2, ms) ?: false
                 DispatchResult(ok, if (ok) "Swiped (${x1.toInt()},${y1.toInt()})->(${x2.toInt()},${y2.toInt()}) ${ms}ms" else "Accessibility service not active.")
             }
@@ -207,6 +212,7 @@ object ActionDispatcher {
                 val y2 = params.optDouble("y2", 0.0).toFloat()
                 val ms = params.optLong("ms", 650L).coerceIn(250L, 3000L)
                 updateTarget(x2, y2)
+                ActionCursorOverlay.showTrail(context, x1, y1, x2, y2, "DRAG")
                 val ok = svc?.dispatchDrag(x1, y1, x2, y2, ms) ?: false
                 DispatchResult(ok, if (ok) "Dragged (${x1.toInt()},${y1.toInt()})->(${x2.toInt()},${y2.toInt()}) ${ms}ms" else "Accessibility service not active.")
             }
@@ -214,7 +220,19 @@ object ActionDispatcher {
             "scroll", "screen_scroll" -> {
                 val dir = params.optString("direction", params.optString("dir", "down")).lowercase()
                 val amount = params.optDouble("amount", 1.0).toFloat()
+                val w = dw.toFloat()
+                val h = dh.toFloat()
+                val k = amount.coerceIn(0.3f, 1.5f)
+                val dy = (h * 0.24f * k).coerceAtMost(h * 0.36f)
+                val dx = (w * 0.28f * k).coerceAtMost(w * 0.40f)
+                when (dir) {
+                    "up" -> ActionCursorOverlay.showTrail(context, w * 0.5f, h * 0.5f - dy, w * 0.5f, h * 0.5f + dy, "SCROLL UP")
+                    "left" -> ActionCursorOverlay.showTrail(context, w * 0.5f + dx, h * 0.5f, w * 0.5f - dx, h * 0.5f, "SCROLL L")
+                    "right" -> ActionCursorOverlay.showTrail(context, w * 0.5f - dx, h * 0.5f, w * 0.5f + dx, h * 0.5f, "SCROLL R")
+                    else -> ActionCursorOverlay.showTrail(context, w * 0.5f, h * 0.5f + dy, w * 0.5f, h * 0.5f - dy, "SCROLL DN")
+                }
                 AgentVisualHub.setTarget(0f, if (dir == "up") -0.6f else 0.6f, "screen_scroll")
+                JarvisSfx.play(JarvisSfx.Effect.ACTION_LOCK)
                 val ok = svc?.dispatchScroll(dir, amount) ?: false
                 DispatchResult(ok, if (ok) "Scrolled $dir (amount=$amount)" else "Accessibility service not active.")
             }

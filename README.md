@@ -1,45 +1,37 @@
-# OpenDeepX
+# OpenDeepX VI — Master Edition (`v6.0.0-master`)
 
-Standalone **100% Kotlin** Android AI agent cockpit for **Vivo Y35** (Android 11+, no root, no PC, no ADB/Shizuku) combining:
-- **iOS 26 Liquid Glass UI** — translucent layered obsidian surfaces, top specular gloss rims, drifting ambient aurora glow pools, and draggable **Liquid Glass Tab Slider** (`Chat / History / Saved / Settings`)
-- **Always-On Jarvis Wake-Word (`WakeWordService.kt`)** — works across **other apps** (`"Wake up daddy's home"`, `"Hey Jarvis"`, `"Jarvis"`, plus editable custom phrases). Pops up the glowing floating HUD orb, fires haptic + chime + built-in TTS greeting, runs inline commands (`open youtube`, `scroll down`, `go home`, `go back`, `recents`, `pause banking`), or starts hands-free Live Voice. Auto-pauses on Banking/UPI apps.
-- **Liquid Glass Master Phone Control Deck** — live Media Volume, Screen Brightness (with safe `WRITE_SETTINGS` shortcut), Gesture/Scroll Pace, Wake Listen Pace, Glass Glow/Frost, Reactor Orb Scale, Live Voice Speed, and Screen Token Budget sliders + 8 instant hardware/system action chips
-- **OpenPhoneUse-inspired** model-picker sheet, step accordion, preset routines, and 5-provider "Connect an AI" screen (masked keys + live **Test Active Key**)
-- **Strict Safety Guardrails**: aggressive token trimming, persistent STOP kill-switch, send/delete/payment confirmation modal, password field & UPI/banking auto-pause, and quick "Bank" toggle
-- **Full Pure-Kotlin MCP Server & Client** (`McpProtocol.kt`, `McpServerService.kt`, `McpClient.kt`) connectable directly to `agy` CLI over loopback HTTP (`127.0.0.1`)
+100% pure-Kotlin Android autonomous AI cockpit, full-duplex Gemini Live voice assistant, holographic overlay cursor, and loopback MCP server for Vivo Y35 / Android 8.0–15.
 
-## Latest Release
-Download the installable APK directly from [GitHub Releases](https://github.com/naimish-dev7/open-deepx/releases/latest).
+- Zero `.java`, Python, Node.js, or bundled audio/video assets
+- Zero emojis in UI, logs, notifications, or defaults
+- Built via GitHub Actions (`.github/workflows/build-apk.yml`) -> `app-debug.apk`
 
-## Pure Kotlin Architecture
-- Zero `.java`, `.py`, `.js`, or Node.js bridge files
-- Package: `com.naimish.opendeepx` (installs cleanly side-by-side with `com.naimish.sixeyes`)
-- Gradle Kotlin DSL (`*.gradle.kts`), JDK 17, Compose BOM `2024.10.01`, OkHttp `4.12.0`, EncryptedSharedPreferences with safe fallback
-- Compiled via GitHub Actions (`.github/workflows/build-apk.yml`) — downloads as `app-debug.apk` artifact
+## Core Systems
 
-## Connecting `agy` CLI to OpenDeepX MCP Server
-Verified `agy mcp add` format (Streamable HTTP natively supported):
+| Module | File | What It Does |
+| --- | --- | --- |
+| Holographic Cursor Overlay | `accessibility/ActionCursorOverlay.kt` | Non-touchable full-screen cyan reticle, rotating corner brackets, ripple ring, and vector swipe/drag/scroll trails over any app during hands-free control |
+| Autonomous Tool Loop | `ai/AgentExecutor.kt` | Multi-step phone control loop (`1..8` configurable steps) across all 5 providers with history window, SafetyGuard gates, confirmations, live progress pill, and Stop abort |
+| Offline Command Engine | `ai/LocalCommandEngine.kt` | Zero-token instant local execution for app launches, nav, scroll, volume %, brightness %, battery/time/status, banking pause, emergency stop, and Jarvis Mode |
+| Atomic Local Store | `data/LocalStore.kt` | Crash-safe temp+rename JSON persistence for chat messages, session history, custom routines, and redacted Diagnostics JSON export (never leaks keys/tokens) |
+| Gemini Live PCM + Tools | `voice/LiveVoiceService.kt` | Full-duplex `AudioTrack` (`24kHz` default / MIME-parsed) + `16kHz` `AudioRecord` (AEC + NS), barge-in, WS diagnostics, and native `functionDeclarations` tool calling |
+| Wake Word Handoff | `voice/WakeWordService.kt` | Background wake listener that yields the mic cleanly to `LiveVoiceService` to avoid Android 13/14 contention |
+| Floating Waveform Pill | `voice/FloatingHudManager.kt` | Draggable obsidian glass overlay pill with live audio-reactive 5-bar waveform, tap-to-open cockpit, and STOP button |
+| Jarvis Cinema HUD | `ui/JarvisCinemaHud.kt` | Full-screen radial stage, rotating arc-reactor precision tick ring, live clock/battery/network/WS telemetry, fading captions, Orb/Holo swap, and swipe-up exit |
+| Procedural Sci-Fi SFX | `ui/audio/JarvisSfx.kt` | Pure-Kotlin synthesized `AudioTrack` micro-SFX (toggleable + volume slider, auto-muted during Banking Pause) |
+| 3D Heroes | `ui/visual/Fireball3D.kt`, `HoloFigure3D.kt` | Fibonacci plasma fireball and blinking/talking armored holo figure driven by real audio RMS and screen action coordinates |
+| MCP Server | `mcp/McpServerService.kt`, `McpProtocol.kt` | Loopback `127.0.0.1:8765` Bearer-authenticated MCP server exposing **19 tools + 3 resources** (`device_telemetry`, `opendeepx://device/telemetry`) |
 
-```bash
-agy mcp add --type http --header "Authorization: Bearer <YOUR_TOKEN>" open-deepx http://127.0.0.1:8765/mcp
-```
+## Build & Download
 
-> Copy your exact randomly generated Bearer token from **Settings → MCP / Connect to agy** inside OpenDeepX. The server binds **strictly to `127.0.0.1`** and returns `HTTP 401` for any missing or invalid Bearer token.
+Push to `main` triggers `.github/workflows/build-apk.yml`, which verifies zero `.java` files, builds `app-debug.apk` on JDK 17 / Gradle 8.10.2, uploads the artifact, and publishes the GitHub Release.
 
-### Termux Curl Smoke Test
-```bash
-# 1. Initialize MCP session
-curl -sS -X POST http://127.0.0.1:8765/mcp \
-  -H "Authorization: Bearer <YOUR_TOKEN>" \
-  -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"curl-test","version":"1.0"}}}'
+- Latest Release: `https://github.com/naimish-dev7/open-deepx/releases/tag/v6.0.0-master`
+- Direct APK: `https://github.com/naimish-dev7/open-deepx/releases/download/v6.0.0-master/app-debug.apk`
 
-# 2. List exposed tools
-curl -sS -X POST http://127.0.0.1:8765/mcp \
-  -H "Authorization: Bearer <YOUR_TOKEN>" \
-  -H "Content-Type: application/json" \
-  -d '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
-```
+## Safety Defaults
 
-## License
-MIT License — see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+- Banking / UPI auto-pause & password field redaction (`SafetyGuard.kt`)
+- User approval dialogs before Send, Delete, or Payment actions
+- Strict loopback-only MCP server (`127.0.0.1`) with random Bearer token stored in `EncryptedSharedPreferences`
+- Diagnostics export strictly redacts all API keys, Bearer tokens, and screen text

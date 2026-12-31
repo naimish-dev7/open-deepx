@@ -68,10 +68,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.naimish.opendeepx.OpenDeepXApp
+import com.naimish.opendeepx.accessibility.ActionCursorOverlay
 import com.naimish.opendeepx.accessibility.ActionDispatcher
 import com.naimish.opendeepx.accessibility.OpenDeepXAccessibilityService
 import com.naimish.opendeepx.ai.AiRouter
 import com.naimish.opendeepx.data.AgentPrefs
+import com.naimish.opendeepx.data.LocalStore
 import com.naimish.opendeepx.mcp.McpClient
 import com.naimish.opendeepx.mcp.McpServerService
 import com.naimish.opendeepx.model.AgentStateHub
@@ -107,7 +109,8 @@ fun SettingsScreen(
     activeProvider: ProviderType,
     onProviderChanged: (ProviderType) -> Unit,
     onRequestMicPermission: () -> Unit,
-    onEnterJarvisMode: () -> Unit
+    onEnterJarvisMode: () -> Unit,
+    onClearAllStorage: () -> Unit
 ) {
     val context = LocalContext.current
     val prefs = OpenDeepXApp.instance.prefs
@@ -152,6 +155,10 @@ fun SettingsScreen(
     var sfxEnabled by remember { mutableStateOf(prefs.sfxEnabled) }
     var sfxVolume by remember { mutableFloatStateOf(prefs.sfxVolume) }
     var launchInJarvisMode by remember { mutableStateOf(prefs.launchInJarvisMode) }
+    var showAgentCursor by remember { mutableStateOf(prefs.showAgentCursor) }
+    var autonomousToolLoop by remember { mutableStateOf(prefs.autonomousToolLoop) }
+    var maxAgentSteps by remember { mutableIntStateOf(prefs.maxAgentSteps) }
+    var liveToolCallingEnabled by remember { mutableStateOf(prefs.liveToolCallingEnabled) }
     var languageProfile by remember { mutableStateOf(prefs.languageProfile) }
 
     var openAiKey by remember { mutableStateOf(prefs.openAiKey) }
@@ -220,7 +227,7 @@ fun SettingsScreen(
                 Spacer(Modifier.width(10.dp))
                 Column {
                     Text("Cockpit Settings", style = MaterialTheme.typography.titleMedium)
-                    Text("V5  |  Pure Kotlin  |  Zero Emoji", style = MaterialTheme.typography.bodySmall)
+                    Text("V6 Master  |  Pure Kotlin  |  Zero Emoji", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -334,6 +341,35 @@ fun SettingsScreen(
                 ToggleRow("Reduced Motion", visual.reducedMotion) { prefs.reducedMotion = it; AgentVisualHub.update { s -> s.copy(reducedMotion = it) } }
                 ToggleRow("Compact Chat Bubbles", visual.compactBubbles) { prefs.compactBubbles = it; AgentVisualHub.update { s -> s.copy(compactBubbles = it) } }
                 ToggleRow("Show Token Usage Badges", visual.showTokenBadges) { prefs.showTokenBadges = it; AgentVisualHub.update { s -> s.copy(showTokenBadges = it) } }
+                ToggleRow("Show On-Screen Agent Cursor", showAgentCursor) { showAgentCursor = it; prefs.showAgentCursor = it }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = {
+                        if (!Settings.canDrawOverlays(context)) {
+                            Toast.makeText(context, "Grant Display Over Other Apps first", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val dm = context.resources.displayMetrics
+                            ActionCursorOverlay.showTap(context, dm.widthPixels * 0.5f, dm.heightPixels * 0.42f, "TARGET LOCK")
+                            scope.launch {
+                                delay(780L)
+                                ActionCursorOverlay.showTrail(
+                                    context,
+                                    dm.widthPixels * 0.25f,
+                                    dm.heightPixels * 0.65f,
+                                    dm.widthPixels * 0.75f,
+                                    dm.heightPixels * 0.35f,
+                                    "SWIPE TEST"
+                                )
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(0.75.dp, visual.palette.primary.copy(alpha = 0.55f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Test Cursor Tap & Swipe Overlay", color = visual.palette.primary, fontSize = 11.5.sp)
+                }
+                Spacer(Modifier.height(6.dp))
                 ToggleRow("Strict Clean Mode", visual.strictCleanMode) { prefs.strictCleanMode = it; AgentVisualHub.update { s -> s.copy(strictCleanMode = it) } }
             }
         }
@@ -375,6 +411,15 @@ fun SettingsScreen(
                 }
                 ToggleRow("Auto Fallback Chain (404/429/503)", visual.fallbackChainEnabled) {
                     prefs.fallbackChainEnabled = it; AgentVisualHub.update { s -> s.copy(fallbackChainEnabled = it) }
+                }
+                ToggleRow("Autonomous Tool Loop (Phone Actions)", autonomousToolLoop) {
+                    autonomousToolLoop = it; prefs.autonomousToolLoop = it
+                }
+                if (autonomousToolLoop) {
+                    Spacer(Modifier.height(6.dp))
+                    LiquidGlassSlider("Max Agent Steps", "$maxAgentSteps steps", maxAgentSteps.toFloat(), 1f..8f, visual.palette.primary, glassIntensity, {
+                        val v = it.roundToInt(); maxAgentSteps = v; prefs.maxAgentSteps = v
+                    })
                 }
                 Spacer(Modifier.height(8.dp))
                 LiquidGlassSlider("History Window", "$historyWindow turns", historyWindow.toFloat(), 2f..24f, visual.palette.primary, glassIntensity, {
@@ -567,13 +612,25 @@ fun SettingsScreen(
                         }
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("Voice: ${liveDiag.activeVoice.ifBlank { voiceName }}", color = DeepXColors.InkSoft, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                            Text("Tools: ${liveDiag.toolCallsExecuted}${if (liveDiag.lastToolName.isNotBlank()) " (${liveDiag.lastToolName})" else ""}", color = DeepXColors.InkSoft, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                        }
+                        if (liveDiag.lastUserTranscript.isNotBlank()) {
                             Text(
-                                text = liveDiag.activeModel.ifBlank { liveModelId }.removePrefix("models/").take(26),
-                                color = DeepXColors.InkSoft,
-                                fontFamily = FontFamily.Monospace,
-                                fontSize = 10.sp
+                                "Heard: ${liveDiag.lastUserTranscript}",
+                                color = DeepXColors.InkDim,
+                                fontSize = 10.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
+                        Text(
+                            text = "Model: ${liveDiag.activeModel.ifBlank { liveModelId }.removePrefix("models/")}",
+                            color = DeepXColors.InkDim,
+                            fontFamily = FontFamily.Monospace,
+                            fontSize = 9.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         if (liveDiag.lastErrorFull.isNotBlank()) {
                             Box(
                                 modifier = Modifier
@@ -709,6 +766,9 @@ fun SettingsScreen(
                 Text(personaStyle.desc, color = DeepXColors.InkDim, fontSize = 10.sp)
 
                 Spacer(Modifier.height(10.dp))
+                ToggleRow("Live Voice Tool Calling (Gemini)", liveToolCallingEnabled) {
+                    liveToolCallingEnabled = it; prefs.liveToolCallingEnabled = it
+                }
                 ToggleRow("Sci-Fi Micro-SFX (procedural)", sfxEnabled) { sfxEnabled = it; prefs.sfxEnabled = it }
                 Spacer(Modifier.height(6.dp))
                 LiquidGlassSlider("SFX Volume", "${(sfxVolume * 100).roundToInt()}%", sfxVolume, 0f..1f, visual.palette.primary, glassIntensity, {
@@ -865,6 +925,31 @@ fun SettingsScreen(
                 ToggleRow("Confirm Before Send", confirmSend) { confirmSend = it; prefs.confirmSend = it }
                 ToggleRow("Confirm Before Delete", confirmDelete) { confirmDelete = it; prefs.confirmDelete = it }
                 ToggleRow("Confirm Before Payment", confirmPayment) { confirmPayment = it; prefs.confirmPayment = it }
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    OutlinedButton(
+                        onClick = {
+                            val bundle = LocalStore.buildDiagnosticsBundle(context, prefs)
+                            copyText("Diagnostics JSON (redacted)", bundle)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(0.75.dp, visual.palette.primary.copy(alpha = 0.55f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Export Diagnostics", color = visual.palette.primary, fontSize = 11.sp, maxLines = 1)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            onClearAllStorage()
+                            Toast.makeText(context, "Stored chat & history cleared", Toast.LENGTH_SHORT).show()
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(0.75.dp, DeepXColors.CoralStop.copy(alpha = 0.55f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Text("Clear Chat Store", color = DeepXColors.CoralStop, fontSize = 11.sp, maxLines = 1)
+                    }
+                }
             }
         }
 
@@ -874,7 +959,7 @@ fun SettingsScreen(
             val endpoint = "http://127.0.0.1:$port/mcp"
             val agyCmd = "agy mcp add --type http --header \"Authorization: Bearer $mcpToken\" open-deepx $endpoint"
 
-            SettingsGroupCard("MCP / Connect to agy", "18 tools  |  2 resources  |  Bearer protected", glassIntensity) {
+            SettingsGroupCard("MCP / Connect to agy", "19 tools  |  3 resources  |  Bearer protected", glassIntensity) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier

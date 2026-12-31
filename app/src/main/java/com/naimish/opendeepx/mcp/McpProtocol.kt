@@ -4,16 +4,17 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * Pure-Kotlin JSON-RPC 2.0 + MCP protocol definitions (Mark III).
- * Exposes all 18 Super Screen Control, visual telemetry, and safety tools + 2 resources.
+ * Pure-Kotlin JSON-RPC 2.0 + MCP protocol definitions (V6 Master).
+ * Exposes all 19 Super Screen Control, visual telemetry, device telemetry, and safety tools + 3 resources.
  */
 object McpProtocol {
 
     const val SERVER_NAME = "open-deepx"
-    const val SERVER_VERSION = "4.0.0-mark3"
+    const val SERVER_VERSION = "6.0.0-master"
     const val DEFAULT_PROTOCOL_VERSION = "2025-03-26"
     const val SCREEN_RESOURCE_URI = "opendeepx://screen/current"
     const val STATS_RESOURCE_URI = "opendeepx://stats/tokens"
+    const val TELEMETRY_RESOURCE_URI = "opendeepx://device/telemetry"
 
     data class RpcRequest(
         val id: Any?,
@@ -148,6 +149,7 @@ object McpProtocol {
                 required = listOf("mode")
             )))
             put(tool("token_stats", "Return estimated session input/output token counts and mode.", schema()))
+            put(tool("device_telemetry", "Return live local time, battery %, charging, network, foreground package, and MCP state.", schema()))
         }
         return JSONObject().put("tools", tools)
     }
@@ -164,6 +166,12 @@ object McpProtocol {
                 put("uri", STATS_RESOURCE_URI)
                 put("name", "Token Usage & Mode Stats")
                 put("description", "Estimated session tokens and active Token Saver/Deep mode.")
+                put("mimeType", "application/json")
+            })
+            put(JSONObject().apply {
+                put("uri", TELEMETRY_RESOURCE_URI)
+                put("name", "Live Device Telemetry")
+                put("description", "Battery, charging state, network type, clock, foreground app, and MCP state.")
                 put("mimeType", "application/json")
             })
         }

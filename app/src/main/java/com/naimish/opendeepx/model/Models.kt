@@ -70,7 +70,11 @@ data class LiveDiagState(
     val sampleRateHz: Int = 24000,
     val activeVoice: String = "Puck",
     val activeModel: String = "",
-    val lastCaption: String = ""
+    val lastCaption: String = "",
+    val lastUserTranscript: String = "",
+    val toolCallsExecuted: Int = 0,
+    val lastToolName: String = "",
+    val sessionStartedAtMs: Long = 0L
 )
 
 data class AgentStep(

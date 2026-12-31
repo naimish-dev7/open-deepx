@@ -4,9 +4,11 @@ import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.media.AudioAttributes
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
@@ -15,6 +17,7 @@ import android.media.audiofx.NoiseSuppressor
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.naimish.opendeepx.OpenDeepXApp
+import com.naimish.opendeepx.accessibility.ActionDispatcher
 import com.naimish.opendeepx.accessibility.OpenDeepXAccessibilityService
 import com.naimish.opendeepx.model.AgentStateHub
 import com.naimish.opendeepx.model.PersonaStyle
@@ -42,6 +45,7 @@ import org.json.JSONObject
 import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
@@ -180,7 +184,11 @@ class LiveVoiceService : Service() {
                 micChunksTx = 0,
                 activeVoice = prefs.voiceName,
                 activeModel = normalizedModel,
-                lastCaption = ""
+                lastCaption = "",
+                lastUserTranscript = "",
+                toolCallsExecuted = 0,
+                lastToolName = "",
+                sessionStartedAtMs = System.currentTimeMillis()
             )
         }
         AgentStateHub.setHud(VoiceHudState.LISTENING, "Connecting...")
@@ -294,14 +302,115 @@ class LiveVoiceService : Service() {
                         JSONArray().put(
                             JSONObject().put(
                                 "text",
-                                "You are ${prefs.assistantName}, inside OpenDeepX on Android. $personaRule Language: ${prefs.languageProfile}. Pace: ${"%.1f".format(prefs.voiceSpeed)}x. Live telemetry: $telemetry"
+                                "You are ${prefs.assistantName}, inside OpenDeepX on Android. $personaRule Language: ${prefs.languageProfile}. Pace: ${"%.1f".format(prefs.voiceSpeed)}x. Live telemetry: $telemetry. When asked to perform a phone action, invoke the declared tool immediately and give a brief spoken confirmation."
                             )
                         )
                     )
                 )
+                if (prefs.liveToolCallingEnabled) {
+                    put("tools", JSONArray().put(JSONObject().put("functionDeclarations", buildLiveToolDeclarations())))
+                }
             }
         )
         ws.send(setup.toString())
+    }
+
+    private fun buildLiveToolDeclarations(): JSONArray {
+        fun decl(name: String, desc: String, props: Map<String, Pair<String, String>> = emptyMap(), required: List<String> = emptyList()): JSONObject {
+            val schema = JSONObject().put("type", "OBJECT")
+            if (props.isNotEmpty()) {
+                val p = JSONObject()
+                props.forEach { (k, pair) ->
+                    p.put(k, JSONObject().put("type", pair.first).put("description", pair.second))
+                }
+                schema.put("properties", p)
+            }
+            if (required.isNotEmpty()) schema.put("required", JSONArray(required))
+            return JSONObject().put("name", name).put("description", desc).put("parameters", schema)
+        }
+        return JSONArray().apply {
+            put(decl("screen_read", "Read compact indexed UI nodes on the active Android screen."))
+            put(decl("screen_tap", "Tap screen coordinates or indexed node id.", mapOf(
+                "x" to ("NUMBER" to "X pixel coordinate"),
+                "y" to ("NUMBER" to "Y pixel coordinate"),
+                "id" to ("INTEGER" to "Indexed node id from screen_read")
+            )))
+            put(decl("screen_scroll", "Scroll the current screen.", mapOf(
+                "direction" to ("STRING" to "up, down, left, or right")
+            ), listOf("direction")))
+            put(decl("screen_type", "Type text into focused non-password field.", mapOf(
+                "text" to ("STRING" to "Text to type"),
+                "submit" to ("BOOLEAN" to "Press IME enter after typing")
+            ), listOf("text")))
+            put(decl("nav_action", "Global Android navigation action.", mapOf(
+                "action" to ("STRING" to "back, home, recents, notifications, or quick_settings")
+            ), listOf("action")))
+            put(decl("open_app", "Launch an Android app by visible name or package (blocks banking apps).", mapOf(
+                "package_name" to ("STRING" to "App label or package name")
+            ), listOf("package_name")))
+            put(decl("set_volume", "Set media volume percentage (0-100).", mapOf(
+                "percent" to ("INTEGER" to "Volume percent 0 to 100")
+            ), listOf("percent")))
+            put(decl("device_status", "Read live time, battery, charging, network, and MCP state."))
+            put(decl("pause_banking", "Engage Banking Safety Pause to halt automation."))
+        }
+    }
+
+    private fun handleLiveToolCalls(toolCallObj: JSONObject) {
+        val calls = toolCallObj.optJSONArray("functionCalls") ?: return
+        scope.launch(Dispatchers.IO) {
+            val responses = JSONArray()
+            for (i in 0 until calls.length()) {
+                val c = calls.optJSONObject(i) ?: continue
+                val id = c.optString("id", "call_$i")
+                val name = c.optString("name", "")
+                val args = c.optJSONObject("args") ?: JSONObject()
+
+                AgentVisualHub.setMode(AgentVisualMode.ACTING, name)
+                AgentStateHub.updateLiveDiag {
+                    it.copy(
+                        lastToolName = name,
+                        toolCallsExecuted = it.toolCallsExecuted + 1,
+                        detail = "Executed live tool: $name"
+                    )
+                }
+
+                val resultText = when (name) {
+                    "screen_read" -> {
+                        val snap = OpenDeepXAccessibilityService.instance?.captureCompactSnapshot()
+                        if (snap == null) "Accessibility service is off." else "pkg=${snap.packageName}\n${snap.compactText.take(1800)}"
+                    }
+                    "device_status" -> DeviceTelemetry.compactLine(this@LiveVoiceService)
+                    "pause_banking" -> {
+                        AgentStateHub.setPausedForBanking(true)
+                        "Banking pause engaged."
+                    }
+                    "set_volume" -> {
+                        val pct = args.optInt("percent", 50).coerceIn(0, 100)
+                        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                        am.setStreamVolume(AudioManager.STREAM_MUSIC, ((pct / 100f) * max).roundToInt().coerceIn(0, max), 0)
+                        "Media volume set to $pct%."
+                    }
+                    "screen_tap" -> {
+                        val act = if (args.has("id") && args.optInt("id", -1) > 0) "tap_node" else "screen_tap"
+                        ActionDispatcher.executeAction(this@LiveVoiceService, act, args).message
+                    }
+                    else -> ActionDispatcher.executeAction(this@LiveVoiceService, name, args).message
+                }
+
+                responses.put(
+                    JSONObject()
+                        .put("id", id)
+                        .put("name", name)
+                        .put("response", JSONObject().put("result", resultText))
+                )
+            }
+            socket?.send(JSONObject().put("toolResponse", JSONObject().put("functionResponses", responses)).toString())
+            if (setupReady && !AgentStateHub.stopKillSwitch.value) {
+                AgentVisualHub.setMode(AgentVisualMode.LISTENING, "tool_done")
+            }
+        }
     }
 
     private fun handleIncomingJson(raw: String) {
@@ -335,7 +444,20 @@ class LiveVoiceService : Service() {
             return
         }
 
+        if (obj.has("toolCall")) {
+            val tc = obj.optJSONObject("toolCall")
+            if (tc != null) handleLiveToolCalls(tc)
+            return
+        }
+
         val serverContent = obj.optJSONObject("serverContent") ?: return
+
+        serverContent.optJSONObject("inputTranscription")?.optString("text", "")?.takeIf { it.isNotBlank() }?.let { tx ->
+            AgentStateHub.updateLiveDiag { it.copy(lastUserTranscript = tx.take(180)) }
+        }
+        serverContent.optJSONObject("outputTranscription")?.optString("text", "")?.takeIf { it.isNotBlank() }?.let { tx ->
+            AgentStateHub.updateLiveDiag { it.copy(lastCaption = tx.take(180)) }
+        }
 
         if (serverContent.optBoolean("interrupted", false)) {
             flushPlaybackForBargeIn()
