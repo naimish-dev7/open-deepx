@@ -85,6 +85,7 @@ import com.naimish.opendeepx.model.HistoryEntry
 import com.naimish.opendeepx.model.ProviderType
 import com.naimish.opendeepx.model.SavedPrompt
 import com.naimish.opendeepx.model.VoiceHudState
+import com.naimish.opendeepx.ui.audio.JarvisSfx
 import com.naimish.opendeepx.ui.visual.AgentVisualHub
 import com.naimish.opendeepx.ui.visual.AgentVisualMode
 import com.naimish.opendeepx.ui.visual.Fireball3D
@@ -141,12 +142,14 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
     var modelSheetOpen by remember { mutableStateOf(false) }
     var isSending by remember { mutableStateOf(false) }
     var lastErrorBanner by remember { mutableStateOf<String?>(null) }
+    var jarvisMode by remember { mutableStateOf(prefs.launchInJarvisMode) }
 
     val pausedForBanking by AgentStateHub.pausedForBanking.collectAsState()
     val stopKillSwitch by AgentStateHub.stopKillSwitch.collectAsState()
     val mcpRunning by AgentStateHub.mcpRunning.collectAsState()
     val wakeRunning by AgentStateHub.wakeWordRunning.collectAsState()
     val hudState by AgentStateHub.hudState.collectAsState()
+    val liveDiag by AgentStateHub.liveDiag.collectAsState()
     val pendingConfirm by AgentStateHub.pendingConfirm.collectAsState()
 
     // Sync Banking Pause into 3D visual mode automatically
@@ -189,6 +192,7 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
         val phrases = prefs.wakePhrasesCsv.split(",").map { normalizeWake(it) }.filter { it.isNotBlank() }
         val wakeMatched = phrases.firstOrNull { normInput == it || (normInput.startsWith(it) && normInput.length <= it.length + 14) }
         if (wakeMatched != null) {
+            JarvisSfx.play(JarvisSfx.Effect.WAKE_CHIME)
             AgentVisualHub.setMode(AgentVisualMode.SPEAKING, "local_wake")
             AgentVisualHub.setSpeechLevel(0.85f)
             AgentStateHub.setHud(VoiceHudState.SPEAKING, prefs.wakeGreeting)
@@ -235,14 +239,13 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
             steps.add(AgentStep("Route to ${activeProvider.label}", modelLabel, "OK"))
 
             val reply = AiRouter.chat(prefs, clean, screenCtx, activeProvider)
-            if (!reply.ok && reply.httpCode in setOf(404, 429, 503)) {
-                lastErrorBanner = "HTTP ${reply.httpCode} on ${activeProvider.label} — tap Switch Model."
+            if (!reply.ok) {
+                lastErrorBanner = "HTTP ${reply.httpCode} on ${activeProvider.label}: ${reply.text}"
+                JarvisSfx.play(JarvisSfx.Effect.ALERT_SOFT)
                 AgentVisualHub.setMode(AgentVisualMode.ERROR, "http_${reply.httpCode}")
-            } else if (reply.ok) {
+            } else {
                 AgentVisualHub.setMode(AgentVisualMode.SPEAKING, "reply")
                 AgentVisualHub.setSpeechLevel(0.7f)
-            } else {
-                AgentVisualHub.setMode(AgentVisualMode.ERROR, "error")
             }
             steps.add(
                 AgentStep(
@@ -332,6 +335,10 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                 onToggleLive = {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     toggleLiveVoice()
+                },
+                onEnterJarvis = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    jarvisMode = true
                 },
                 onOpenSettings = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -434,7 +441,8 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                                 activeProvider = it
                                 prefs.activeProvider = it
                             },
-                            onRequestMicPermission = onRequestMicPermission
+                            onRequestMicPermission = onRequestMicPermission,
+                            onEnterJarvisMode = { jarvisMode = true }
                         )
                     }
                 }
@@ -448,6 +456,35 @@ fun DeepXAppRoot(onRequestMicPermission: () -> Unit) {
                     onSelect = { selectedTab = it }
                 )
             }
+        }
+
+        AnimatedVisibility(
+            visible = jarvisMode && !showSplash,
+            enter = fadeIn(tween(260)),
+            exit = fadeOut(tween(220))
+        ) {
+            JarvisCinemaHud(
+                visual = visual,
+                hudState = hudState,
+                liveDiag = liveDiag,
+                pausedForBanking = pausedForBanking,
+                orbScale = orbScale,
+                onToggleBanking = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    AgentStateHub.setPausedForBanking(!pausedForBanking)
+                },
+                onToggleLive = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    toggleLiveVoice()
+                },
+                onStopLive = {
+                    JarvisSfx.play(JarvisSfx.Effect.STANDBY_DOWN)
+                    context.stopService(Intent(context, LiveVoiceService::class.java))
+                    AgentStateHub.setHud(VoiceHudState.IDLE, "Standing by")
+                    AgentVisualHub.setMode(AgentVisualMode.IDLE)
+                },
+                onExit = { jarvisMode = false }
+            )
         }
 
         AnimatedVisibility(visible = showSplash, exit = fadeOut(tween(280, easing = FastOutSlowInEasing))) {
@@ -597,7 +634,7 @@ private fun LaunchSplashOverlay(visual: com.naimish.opendeepx.ui.visual.AgentVis
             Spacer(Modifier.height(16.dp))
             Text("OpenDeepX", style = MaterialTheme.typography.headlineSmall)
             Spacer(Modifier.height(4.dp))
-            Text("Mark III  |  Pure Kotlin", style = MaterialTheme.typography.labelSmall, color = DeepXColors.InkSoft)
+            Text("V5  |  Pure Kotlin", style = MaterialTheme.typography.labelSmall, color = DeepXColors.InkSoft)
         }
     }
 }
@@ -616,6 +653,7 @@ private fun TopCockpitBar(
     onToggleBank: () -> Unit,
     onToggleWake: () -> Unit,
     onToggleLive: () -> Unit,
+    onEnterJarvis: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val liveActive = hudState == VoiceHudState.LISTENING || hudState == VoiceHudState.SPEAKING
@@ -628,7 +666,7 @@ private fun TopCockpitBar(
     )
 
     Row(
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 9.dp),
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
@@ -637,31 +675,31 @@ private fun TopCockpitBar(
             modifier = Modifier
                 .liquidGlass(RoundedCornerShape(22.dp), glassIntensity, modelSheetOpen, 6.dp)
                 .clickable { onOpenModelPicker() }
-                .padding(horizontal = 10.dp, vertical = 7.dp)
+                .padding(horizontal = 8.dp, vertical = 6.dp)
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                OpenDeepXMark(size = 18.dp, tint = palettePrimary)
-                Spacer(Modifier.width(7.dp))
-                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(providerDotColor(activeProvider)))
+                OpenDeepXMark(size = 16.dp, tint = palettePrimary)
                 Spacer(Modifier.width(5.dp))
+                Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(providerDotColor(activeProvider)))
+                Spacer(Modifier.width(4.dp))
                 Text(
-                    text = modelLabel.take(12),
+                    text = modelLabel.take(9),
                     style = MaterialTheme.typography.labelMedium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(Modifier.width(3.dp))
-                Icon(DeepXIcons.ChevronDown, "Choose model", tint = DeepXColors.InkSoft, modifier = Modifier.size(13.dp).rotate(chevronRot))
+                Spacer(Modifier.width(2.dp))
+                Icon(DeepXIcons.ChevronDown, "Choose model", tint = DeepXColors.InkSoft, modifier = Modifier.size(12.dp).rotate(chevronRot))
             }
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             // Wake pill
             Box(
                 modifier = Modifier
                     .liquidGlass(RoundedCornerShape(20.dp), glassIntensity, wakeRunning, 4.dp)
                     .clickable { onToggleWake() }
-                    .padding(horizontal = 9.dp, vertical = 7.dp)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -671,8 +709,8 @@ private fun TopCockpitBar(
                             .clip(CircleShape)
                             .background(if (wakeRunning) DeepXColors.EmeraldLive else DeepXColors.InkDim)
                     )
-                    Spacer(Modifier.width(5.dp))
-                    Text("Wake", color = if (wakeRunning) DeepXColors.EmeraldLive else DeepXColors.InkSoft, fontSize = 11.sp, fontWeight = FontWeight.Medium)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Wake", color = if (wakeRunning) DeepXColors.EmeraldLive else DeepXColors.InkSoft, fontSize = 10.5.sp, fontWeight = FontWeight.Medium)
                 }
             }
 
@@ -680,7 +718,7 @@ private fun TopCockpitBar(
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(30.dp)
                     .liquidGlass(CircleShape, glassIntensity, pausedForBanking, 4.dp)
                     .clickable { onToggleBank() }
             ) {
@@ -688,7 +726,7 @@ private fun TopCockpitBar(
                     imageVector = DeepXIcons.Shield,
                     contentDescription = if (pausedForBanking) "Banking Paused" else "Banking Shield Armed",
                     tint = shieldTint,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(14.dp)
                 )
             }
 
@@ -697,7 +735,7 @@ private fun TopCockpitBar(
                 modifier = Modifier
                     .liquidGlass(RoundedCornerShape(20.dp), glassIntensity, liveActive, 4.dp)
                     .clickable { onToggleLive() }
-                    .padding(horizontal = 9.dp, vertical = 7.dp)
+                    .padding(horizontal = 8.dp, vertical = 6.dp)
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(
@@ -707,20 +745,31 @@ private fun TopCockpitBar(
                             .clip(CircleShape)
                             .background(if (liveActive) DeepXColors.EmeraldLive else palettePrimary)
                     )
-                    Spacer(Modifier.width(5.dp))
-                    Text("Live", color = if (liveActive) DeepXColors.EmeraldLive else palettePrimary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Live", color = if (liveActive) DeepXColors.EmeraldLive else palettePrimary, fontSize = 10.5.sp, fontWeight = FontWeight.SemiBold)
                 }
+            }
+
+            // Full-screen Jarvis Cinema HUD button
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(30.dp)
+                    .liquidGlass(CircleShape, glassIntensity, false, 4.dp)
+                    .clickable { onEnterJarvis() }
+            ) {
+                Icon(CinemaIcons.HudFrame, "Jarvis Mode HUD", tint = palettePrimary.copy(alpha = 0.9f), modifier = Modifier.size(14.dp))
             }
 
             // Direct Gear Settings icon button
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
-                    .size(32.dp)
+                    .size(30.dp)
                     .liquidGlass(CircleShape, glassIntensity, false, 4.dp)
                     .clickable { onOpenSettings() }
             ) {
-                Icon(DeepXIcons.Settings, "Open Settings", tint = DeepXColors.InkSoft, modifier = Modifier.size(15.dp))
+                Icon(DeepXIcons.Settings, "Open Settings", tint = DeepXColors.InkSoft, modifier = Modifier.size(14.dp))
             }
         }
     }

@@ -49,20 +49,20 @@ jobs:
       - name: Publish GitHub Release APK
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v4.0.0-mark3
-          name: OpenDeepX v4.0.0 Mark III (3D Fireball + Holo Figure + Super MCP)
+          tag_name: v5.0.0-jarvis-live
+          name: OpenDeepX v5.0.0 (Gemini Live PCM + Movie Jarvis HUD)
           make_latest: true
           draft: false
           prerelease: false
           body: |
             Automated pure-Kotlin APK build from `${{ github.sha }}`.
 
-            ### Mark III Highlights
-            - **3D Reactive Fireball (`Fireball3D.kt`)** — Fibonacci-sphere flame particles, 4 swirling 3D plasma ribbons, optional API 33+ AGSL heat shader, drag-to-spin momentum, and directional plasma jet while acting.
-            - **3D Blinking/Talking Holo Figure (`HoloFigure3D.kt`)** — original angular armored bust mesh, randomized visor blinking, talking jaw dip + harmonic voice bars, chest core pulse, head-turn target tracking, and visor scanline sweep.
-            - **Zero-Emoji Clean UI & Organized Settings** — fixed duplicate Armed badge, fixed Auto Navigate edge clip, multiline Wake Phrases, geometric Shield icon, live 3D Preview button, 7 visual toggles, Accent Palette & Graphics Quality selectors.
-            - **Super Screen Control (MIT OpenPhoneUse patterns)** — indexed UI tree, `tap_node`, `double_tap`, `long_press`, `drag`, clipboard paste + `ACTION_IME_ENTER` fallback, API 30+ Deep Mode screenshot, post-action hash verification & retry.
-            - **18 Pure-Kotlin MCP Tools + 2 Resources** (`127.0.0.1:8765`, Bearer auth).
-            - **Gemini 3.8 Flash default** + editable model ID + `Fetch Models` + fallback chain (`Gemini -> OpenRouter :free -> Groq`).
+            ### V5 Highlights
+            - **Real Full-Duplex Gemini Live Voice (`LiveVoiceService.kt`)** — streaming `AudioTrack` PCM playback (`24kHz` default, dynamically parsed from `mimeType`), `16kHz` `AudioRecord` mic capture with `AcousticEchoCanceler` + `NoiseSuppressor`, audio-only `responseModalities: ["AUDIO"]`, normalized `models/` prefix, binary/text WS frame parsing, real chunk RMS syncing 3D Fireball/Holo Figure, and barge-in flush.
+            - **Live Voice Diagnostics Card** — exact WebSocket state (`CONNECTING`/`SETUP_SENT`/`READY`/`AUDIO_RX`/`CLOSED`/`ERROR`), close code, PCM RX/MIC TX counters, active sample rate/voice/model, expandable full error JSON with Copy, plus separate `Test Live Voice (Gemini)` and `Test Offline Greeting (Android TTS)` buttons.
+            - **Honest Per-Provider Testing** — separate `Test Gemini` and `Test Custom / Groq` buttons with `allowFallback = false` and expandable full HTTP error body.
+            - **Procedural Sci-Fi Micro-SFX (`JarvisSfx.kt`)** — pure-Kotlin synthesized `WAKE_CHIME`, `LISTEN_TICK`, `ACTION_LOCK`, `STANDBY_DOWN`, and `ALERT_SOFT` (zero MP3/WAV assets, toggle + volume slider, auto-muted during Banking Pause).
+            - **Full-Screen Jarvis Cinema HUD (`JarvisCinemaHud.kt`)** — calm obsidian stage, corner clock/battery/WS telemetry, live RMS audio bar, fading spoken caption, Shield toggle, swipe-up exit, and optional launch-in-Jarvis mode.
+            - **JARVIS Persona & Live Telemetry (`DeviceTelemetry.kt`)** — editable Honorific, Persona Style (`Cinematic Concise` / `Balanced Hinglish` / `Direct Minimal`), compact ~35-token device snapshot, zero emojis, 100% pure Kotlin.
           files: |
             app/build/outputs/apk/debug/app-debug.apk

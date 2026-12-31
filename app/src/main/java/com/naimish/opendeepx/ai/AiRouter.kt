@@ -1,8 +1,10 @@
 package com.naimish.opendeepx.ai
 
 import com.naimish.opendeepx.data.AgentPrefs
+import com.naimish.opendeepx.model.PersonaStyle
 import com.naimish.opendeepx.model.ProviderType
 import com.naimish.opendeepx.ui.visual.AgentVisualHub
+import com.naimish.opendeepx.voice.DeviceTelemetry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -40,7 +42,8 @@ object AiRouter {
         prefs: AgentPrefs,
         userMessage: String,
         screenContext: String,
-        providerOverride: ProviderType? = null
+        providerOverride: ProviderType? = null,
+        allowFallback: Boolean = true
     ): AiReply = withContext(Dispatchers.IO) {
         val primary = providerOverride ?: prefs.activeProvider
         val primaryRes = callProvider(prefs, primary, userMessage, screenContext)
@@ -48,7 +51,7 @@ object AiRouter {
 
         // Fallback chain on 404/429/503 when enabled
         val retryable = primaryRes.httpCode in setOf(404, 429, 503)
-        if (prefs.fallbackChainEnabled && retryable) {
+        if (allowFallback && prefs.fallbackChainEnabled && retryable) {
             if (primary == ProviderType.GEMINI && prefs.openRouterApiKey.isNotBlank()) {
                 val orRes = callOpenAiCompat(
                     baseUrl = "https://openrouter.ai/api/v1",
@@ -142,10 +145,18 @@ object AiRouter {
     private fun buildSystemPrompt(prefs: AgentPrefs, screenContext: String): String {
         val cap = if (prefs.tokenSaverMode) 2200 else 5000
         val clippedScreen = screenContext.take(cap)
+        val telemetry = runCatching { DeviceTelemetry.compactLine(com.naimish.opendeepx.OpenDeepXApp.instance) }.getOrDefault("")
+        val persona = when (prefs.personaStyle) {
+            PersonaStyle.CINEMATIC_CONCISE -> "Calm, composed butler-engineer voice. Address user as ${prefs.honorific}. Keep replies to 1-2 short spoken sentences unless asked for detail. No markdown bullets or asterisks in voice mode. Acknowledge actions crisply."
+            PersonaStyle.BALANCED_HINGLISH -> "Natural Hindi/Hinglish/English switching while staying concise and sharp. Address user as ${prefs.honorific}."
+            PersonaStyle.DIRECT_MINIMAL -> "Ultra-short factual execution confirmations only. Address user as ${prefs.honorific}."
+        }
         return """
-            You are ${prefs.assistantName} running inside OpenDeepX on Android (Vivo Y35).
-            Language profile: ${prefs.languageProfile}. Switch naturally mid-chat if requested.
-            Keep answers concise and actionable. Never ask for or echo passwords or UPI PINs.
+            You are ${prefs.assistantName} inside OpenDeepX on Android (Vivo Y35).
+            $persona
+            Language profile: ${prefs.languageProfile}.
+            Telemetry: $telemetry
+            Never ask for or echo passwords or UPI PINs.
             Screen snapshot:
             $clippedScreen
         """.trimIndent()
@@ -175,7 +186,7 @@ object AiRouter {
         http.newCall(reqB.build()).execute().use { res ->
             val raw = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
-                return AiReply(false, "HTTP ${res.code} from $providerLabel: ${raw.take(220)}", res.code, providerLabel)
+                return AiReply(false, "HTTP ${res.code} from $providerLabel:\n$raw", res.code, providerLabel)
             }
             val text = runCatching {
                 JSONObject(raw).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
@@ -203,7 +214,7 @@ object AiRouter {
         http.newCall(req).execute().use { res ->
             val raw = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
-                return AiReply(false, "HTTP ${res.code} from Claude: ${raw.take(220)}", res.code, ProviderType.ANTHROPIC.label)
+                return AiReply(false, "HTTP ${res.code} from Claude:\n$raw", res.code, ProviderType.ANTHROPIC.label)
             }
             val text = runCatching {
                 JSONObject(raw).getJSONArray("content").getJSONObject(0).getString("text")
@@ -226,7 +237,7 @@ object AiRouter {
         http.newCall(req).execute().use { res ->
             val raw = res.body?.string().orEmpty()
             if (!res.isSuccessful) {
-                return AiReply(false, "HTTP ${res.code} from Gemini ($model): ${raw.take(220)}", res.code, "Gemini ($model)")
+                return AiReply(false, "HTTP ${res.code} from Gemini ($model):\n$raw", res.code, "Gemini ($model)")
             }
             val text = runCatching {
                 JSONObject(raw).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text")

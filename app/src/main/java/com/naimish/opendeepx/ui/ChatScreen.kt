@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -128,26 +129,68 @@ fun ChatScreen(
     Column(modifier = Modifier.fillMaxSize()) {
         AnimatedVisibility(visible = errorBanner != null) {
             errorBanner?.let { msg ->
+                var errorExpanded by remember(msg) { mutableStateOf(false) }
                 Surface(
                     shape = RoundedCornerShape(14.dp),
                     color = DeepXColors.DangerDim,
                     border = BorderStroke(0.75.dp, DeepXColors.CoralStop.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .clickable { errorExpanded = !errorExpanded }
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(msg, color = DeepXColors.Ink, fontSize = 11.5.sp, modifier = Modifier.weight(1f))
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            "Switch Model",
-                            color = visual.palette.primary,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.clickable { onDismissError(); onSwitchModel() }.padding(horizontal = 4.dp, vertical = 2.dp)
-                        )
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = msg,
+                                color = DeepXColors.Ink,
+                                fontSize = 11.5.sp,
+                                maxLines = if (errorExpanded) Int.MAX_VALUE else 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .then(
+                                        if (errorExpanded) {
+                                            Modifier.heightIn(max = 160.dp).verticalScroll(rememberScrollState())
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                "Switch Model",
+                                color = visual.palette.primary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.clickable { onDismissError(); onSwitchModel() }.padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+                        if (errorExpanded) {
+                            Spacer(Modifier.height(6.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                Text(
+                                    "Copy Full Error",
+                                    color = visual.palette.primary,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.clickable { copyMessage(msg) }
+                                )
+                                Text(
+                                    "Dismiss",
+                                    color = DeepXColors.InkSoft,
+                                    fontSize = 10.5.sp,
+                                    modifier = Modifier.clickable { onDismissError() }
+                                )
+                            }
+                        } else if (msg.length > 72) {
+                            Spacer(Modifier.height(3.dp))
+                            Text("Tap to expand full error", color = DeepXColors.InkSoft, fontSize = 9.5.sp)
+                        }
                     }
                 }
             }

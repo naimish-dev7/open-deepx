@@ -9,6 +9,7 @@ import android.content.pm.PackageManager
 import android.media.AudioManager
 import android.net.Uri
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import android.widget.Toast
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.BorderStroke
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -42,6 +45,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -59,6 +63,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -70,7 +75,9 @@ import com.naimish.opendeepx.data.AgentPrefs
 import com.naimish.opendeepx.mcp.McpClient
 import com.naimish.opendeepx.mcp.McpServerService
 import com.naimish.opendeepx.model.AgentStateHub
+import com.naimish.opendeepx.model.PersonaStyle
 import com.naimish.opendeepx.model.ProviderType
+import com.naimish.opendeepx.ui.audio.JarvisSfx
 import com.naimish.opendeepx.ui.visual.AccentPalette
 import com.naimish.opendeepx.ui.visual.AgentVisualHub
 import com.naimish.opendeepx.ui.visual.AgentVisualMode
@@ -83,12 +90,14 @@ import com.naimish.opendeepx.voice.WakeWordService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * Clean zero-emoji Settings screen organized into 5 grouped obsidian glass cards:
+ * Clean zero-emoji Settings screen organized into 6 grouped obsidian glass cards:
  *  1. VISUALS & 3D HUD (Fireball/Figure/Both, Accent Palette, Graphics Quality, 7 toggles, Live Preview)
- *  2. AI PROVIDERS & TOKEN SAVER (5-provider cards, editable Gemini 3.8 Flash, Fetch Models, Fallback Chain, Saver/Deep)
+ *  2. AI PROVIDERS & TOKEN SAVER (5-provider cards, editable Gemini 3.8 Flash, honest Test Gemini / Test Custom, Fetch Models)
+ *  2B. LIVE VOICE, DIAGNOSTICS & PERSONA (Live WS diagnostics, PCM playback/mic counters, SFX, Honorific, Cinema HUD)
  *  3. WAKE WORD & HARDWARE CONTROL (fixed single Armed/Paused badge, multiline wake phrases, sliders)
  *  4. PERMISSIONS & SAFETY (Android 13+ checklist, Bank Auto-Pause, Send/Delete/Pay confirmation toggles)
  *  5. MCP / CONNECT TO AGY (loopback server, masked token, Copy agy Config, audit log, External MCP test)
@@ -97,7 +106,8 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     activeProvider: ProviderType,
     onProviderChanged: (ProviderType) -> Unit,
-    onRequestMicPermission: () -> Unit
+    onRequestMicPermission: () -> Unit,
+    onEnterJarvisMode: () -> Unit
 ) {
     val context = LocalContext.current
     val prefs = OpenDeepXApp.instance.prefs
@@ -108,6 +118,8 @@ fun SettingsScreen(
     val mcpLogs by AgentStateHub.mcpLogs.collectAsState()
     val wakeRunning by AgentStateHub.wakeWordRunning.collectAsState()
     val pausedForBanking by AgentStateHub.pausedForBanking.collectAsState()
+    val liveDiag by AgentStateHub.liveDiag.collectAsState()
+    val liveConnected by AgentStateHub.liveConnected.collectAsState()
 
     var glassIntensity by remember { mutableFloatStateOf(prefs.glassIntensity) }
     var orbScale by remember { mutableFloatStateOf(prefs.orbScale) }
@@ -135,6 +147,11 @@ fun SettingsScreen(
     var liveEndpoint by remember { mutableStateOf(prefs.liveEndpointUrl) }
     var voiceName by remember { mutableStateOf(prefs.voiceName) }
     var assistantName by remember { mutableStateOf(prefs.assistantName) }
+    var honorific by remember { mutableStateOf(prefs.honorific) }
+    var personaStyle by remember { mutableStateOf(prefs.personaStyle) }
+    var sfxEnabled by remember { mutableStateOf(prefs.sfxEnabled) }
+    var sfxVolume by remember { mutableFloatStateOf(prefs.sfxVolume) }
+    var launchInJarvisMode by remember { mutableStateOf(prefs.launchInJarvisMode) }
     var languageProfile by remember { mutableStateOf(prefs.languageProfile) }
 
     var openAiKey by remember { mutableStateOf(prefs.openAiKey) }
@@ -145,7 +162,27 @@ fun SettingsScreen(
     var customModelId by remember { mutableStateOf(prefs.customModelId) }
     var showKeys by remember { mutableStateOf(false) }
     var keyTestStatus by remember { mutableStateOf("") }
+    var keyTestExpanded by remember { mutableStateOf(false) }
+    var liveErrorExpanded by remember { mutableStateOf(false) }
+    var offlineTtsStatus by remember { mutableStateOf("") }
+    var offlineTtsReady by remember { mutableStateOf(false) }
     var fetchedModels by remember { mutableStateOf<List<String>>(emptyList()) }
+
+    val offlineTts = remember {
+        var instance: TextToSpeech? = null
+        instance = TextToSpeech(context.applicationContext) { status ->
+            if (status == TextToSpeech.SUCCESS) {
+                runCatching { instance?.language = Locale.US }
+                offlineTtsReady = true
+            }
+        }
+        instance
+    }
+    DisposableEffect(offlineTts) {
+        onDispose {
+            runCatching { offlineTts.stop(); offlineTts.shutdown() }
+        }
+    }
 
     var bankAutoPause by remember { mutableStateOf(prefs.bankAutoPauseEnabled) }
     var confirmSend by remember { mutableStateOf(prefs.confirmSend) }
@@ -183,7 +220,7 @@ fun SettingsScreen(
                 Spacer(Modifier.width(10.dp))
                 Column {
                     Text("Cockpit Settings", style = MaterialTheme.typography.titleMedium)
-                    Text("Mark III  |  Pure Kotlin  |  Zero Emoji", style = MaterialTheme.typography.bodySmall)
+                    Text("V5  |  Pure Kotlin  |  Zero Emoji", style = MaterialTheme.typography.bodySmall)
                 }
             }
         }
@@ -376,36 +413,88 @@ fun SettingsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                     Button(
                         onClick = {
-                            keyTestStatus = "Testing ${activeProvider.label}..."
+                            keyTestStatus = "Testing Gemini ($geminiModelId)..."
+                            keyTestExpanded = false
                             scope.launch {
-                                val r = AiRouter.chat(prefs, "Reply with OK.", "[ping]", activeProvider)
-                                keyTestStatus = if (r.ok) "Connected (HTTP ${r.httpCode}): ${r.text.take(40)}" else "Failed (HTTP ${r.httpCode}): ${r.text.take(80)}"
+                                val r = AiRouter.chat(prefs, "Reply with OK.", "[ping]", ProviderType.GEMINI, allowFallback = false)
+                                keyTestStatus = if (r.ok) "Gemini OK (HTTP ${r.httpCode}): ${r.text}" else "Gemini Error (HTTP ${r.httpCode}): ${r.text}"
                             }
                         },
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = visual.palette.primary, contentColor = Color(0xFF04101C)),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Test Key", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                        Text("Test Gemini", fontWeight = FontWeight.SemiBold, fontSize = 11.5.sp)
                     }
                     OutlinedButton(
                         onClick = {
+                            keyTestStatus = "Testing Custom / Groq ($customModelId)..."
+                            keyTestExpanded = false
                             scope.launch {
-                                val list = AiRouter.fetchModels(prefs, activeProvider)
-                                fetchedModels = list
-                                keyTestStatus = if (list.isEmpty()) "No models returned (check key)." else "Fetched ${list.size} models."
+                                val r = AiRouter.chat(prefs, "Reply with OK.", "[ping]", ProviderType.CUSTOM, allowFallback = false)
+                                keyTestStatus = if (r.ok) "Custom OK (HTTP ${r.httpCode}): ${r.text}" else "Custom Error (HTTP ${r.httpCode}): ${r.text}"
                             }
                         },
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(0.75.dp, visual.palette.primary.copy(alpha = 0.5f)),
                         modifier = Modifier.weight(1f)
                     ) {
-                        Text("Fetch Models", color = visual.palette.primary, fontSize = 12.sp)
+                        Text("Test Custom / Groq", color = visual.palette.primary, fontSize = 11.sp, maxLines = 1)
                     }
                 }
+                Spacer(Modifier.height(6.dp))
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            val list = AiRouter.fetchModels(prefs, activeProvider)
+                            fetchedModels = list
+                            keyTestStatus = if (list.isEmpty()) "No models returned for ${activeProvider.label} (check key / URL)." else "Fetched ${list.size} models for ${activeProvider.label}."
+                        }
+                    },
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(0.75.dp, DeepXColors.Hairline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Fetch Models (${activeProvider.label.substringBefore(" /")})", color = DeepXColors.InkSoft, fontSize = 11.5.sp)
+                }
                 if (keyTestStatus.isNotBlank()) {
-                    Spacer(Modifier.height(5.dp))
-                    Text(keyTestStatus, color = DeepXColors.InkSoft, fontSize = 11.sp)
+                    Spacer(Modifier.height(6.dp))
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(DeepXColors.BgMid)
+                            .clickable { keyTestExpanded = !keyTestExpanded }
+                            .padding(10.dp)
+                    ) {
+                        Column {
+                            Text(
+                                text = keyTestStatus,
+                                color = if (keyTestStatus.contains("Error")) DeepXColors.CoralStop else DeepXColors.InkSoft,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.5.sp,
+                                maxLines = if (keyTestExpanded) Int.MAX_VALUE else 3,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = if (keyTestExpanded) Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState()) else Modifier
+                            )
+                            Spacer(Modifier.height(5.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Text(
+                                    if (keyTestExpanded) "Collapse" else "Expand",
+                                    color = visual.palette.primary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    "Copy",
+                                    color = visual.palette.primary,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.clickable { copyText("Provider Test Output", keyTestStatus) }
+                                )
+                            }
+                        }
+                    }
                 }
                 if (fetchedModels.isNotEmpty()) {
                     Spacer(Modifier.height(6.dp))
@@ -422,20 +511,167 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+        }
+
+        // 2B. LIVE VOICE, DIAGNOSTICS & JARVIS PERSONA
+        item {
+            val diagColor = when (liveDiag.wsState) {
+                "READY", "AUDIO_RX" -> DeepXColors.EmeraldLive
+                "CONNECTING", "SETUP_SENT" -> DeepXColors.AmberShield
+                "ERROR", "CLOSED" -> DeepXColors.CoralStop
+                else -> DeepXColors.InkSoft
+            }
+            SettingsGroupCard("Live Voice, Diagnostics & Persona", "Real Gemini PCM stream, SFX & Movie-JARVIS HUD", glassIntensity) {
+                // Live WebSocket Diagnostics box
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(DeepXColors.BgMid)
+                        .padding(12.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(diagColor))
+                                Spacer(Modifier.width(7.dp))
+                                Text(
+                                    text = buildString {
+                                        append(liveDiag.wsState)
+                                        liveDiag.lastCloseCode?.let { append(" ($it)") }
+                                    },
+                                    color = diagColor,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            Text(
+                                text = if (liveConnected) "LIVE LINK" else "STANDBY",
+                                color = if (liveConnected) DeepXColors.EmeraldLive else DeepXColors.InkDim,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                        Text(liveDiag.detail, color = DeepXColors.InkSoft, fontSize = 11.sp)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("PCM RX: ${liveDiag.pcmChunksRx}", color = DeepXColors.InkDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                            Text("MIC TX: ${liveDiag.micChunksTx}", color = DeepXColors.InkDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                            Text("${liveDiag.sampleRateHz} Hz", color = DeepXColors.InkDim, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                        }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("Voice: ${liveDiag.activeVoice.ifBlank { voiceName }}", color = DeepXColors.InkSoft, fontFamily = FontFamily.Monospace, fontSize = 10.sp)
+                            Text(
+                                text = liveDiag.activeModel.ifBlank { liveModelId }.removePrefix("models/").take(26),
+                                color = DeepXColors.InkSoft,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp
+                            )
+                        }
+                        if (liveDiag.lastErrorFull.isNotBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(DeepXColors.DangerDim)
+                                    .clickable { liveErrorExpanded = !liveErrorExpanded }
+                                    .padding(9.dp)
+                            ) {
+                                Column {
+                                    Text(
+                                        text = liveDiag.lastErrorFull,
+                                        color = DeepXColors.Ink,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 10.sp,
+                                        maxLines = if (liveErrorExpanded) Int.MAX_VALUE else 3,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = if (liveErrorExpanded) Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState()) else Modifier
+                                    )
+                                    Spacer(Modifier.height(4.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                                        Text(
+                                            if (liveErrorExpanded) "Collapse" else "Tap to expand full error",
+                                            color = visual.palette.primary,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            "Copy Error",
+                                            color = visual.palette.primary,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            modifier = Modifier.clickable { copyText("Gemini Live Error", liveDiag.lastErrorFull) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
 
                 Spacer(Modifier.height(10.dp))
-                Text("Voice & Persona", style = MaterialTheme.typography.labelSmall, color = DeepXColors.InkSoft)
-                Spacer(Modifier.height(6.dp))
-                FieldBox("Assistant Nickname", assistantName) { assistantName = it; prefs.assistantName = it }
-                Spacer(Modifier.height(6.dp))
-                FieldBox("Live Model ID", liveModelId, mono = true) { liveModelId = it; prefs.liveModelId = it }
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Button(
+                        onClick = {
+                            onRequestMicPermission()
+                            offlineTtsStatus = ""
+                            AgentVisualHub.setMode(AgentVisualMode.LISTENING, "live_test")
+                            ContextCompat.startForegroundService(
+                                context,
+                                Intent(context, LiveVoiceService::class.java).setAction(LiveVoiceService.ACTION_TEST_GREETING)
+                            )
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = visual.palette.primary, contentColor = Color(0xFF04101C)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Test Live Voice (Gemini)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (offlineTtsReady) {
+                                runCatching {
+                                    offlineTts.setSpeechRate(prefs.voiceSpeed.coerceIn(0.75f, 1.4f))
+                                    offlineTts.speak(prefs.wakeGreeting, TextToSpeech.QUEUE_FLUSH, null, "offline_test")
+                                }
+                                offlineTtsStatus = "Played offline Android TTS fallback (not Gemini Live)."
+                            } else {
+                                offlineTtsStatus = "Android TTS engine still initializing."
+                            }
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(0.75.dp, DeepXColors.Hairline),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Test Offline Greeting (Android TTS)", color = DeepXColors.InkSoft, fontSize = 11.5.sp)
+                    }
+                }
+                if (offlineTtsStatus.isNotBlank()) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(offlineTtsStatus, color = DeepXColors.InkDim, fontSize = 10.sp)
+                }
+
+                Spacer(Modifier.height(10.dp))
+                FieldBox("Live Model ID (editable)", liveModelId, mono = true) { liveModelId = it; prefs.liveModelId = it }
+                Spacer(Modifier.height(3.dp))
+                Text(
+                    "Copy the active Live / native-audio model ID from Google AI Studio.",
+                    color = DeepXColors.InkDim,
+                    fontSize = 10.sp
+                )
                 Spacer(Modifier.height(6.dp))
                 FieldBox("Live WebSocket Endpoint", liveEndpoint, mono = true) { liveEndpoint = it; prefs.liveEndpointUrl = it }
                 Spacer(Modifier.height(6.dp))
-                FieldBox("Voice Slot", voiceName) { voiceName = it; prefs.voiceName = it }
+                FieldBox("Voice Name (editable)", voiceName) { voiceName = it; prefs.voiceName = it }
                 Spacer(Modifier.height(6.dp))
                 Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AgentPrefs.GEMINI_VOICES.forEach { v ->
+                    listOf("Puck", "Charon", "Orus", "Kore", "Fenrir", "Aoede", "Zephyr", "Leda", "Umbriel", "Sulafat").forEach { v ->
                         SelectorPill(v, v.equals(voiceName, ignoreCase = true), visual.palette.primary) {
                             voiceName = v; prefs.voiceName = v
                         }
@@ -448,6 +684,51 @@ fun SettingsScreen(
                             languageProfile = lp; prefs.languageProfile = lp
                         }
                     }
+                }
+
+                Spacer(Modifier.height(12.dp))
+                Text("Movie-JARVIS Persona & SFX", style = MaterialTheme.typography.labelSmall, color = DeepXColors.InkSoft)
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        FieldBox("Assistant Name", assistantName) { assistantName = it; prefs.assistantName = it }
+                    }
+                    Box(modifier = Modifier.weight(0.8f)) {
+                        FieldBox("Honorific", honorific) { honorific = it; prefs.honorific = it }
+                    }
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    PersonaStyle.entries.forEach { ps ->
+                        SelectorPill(ps.label, ps == personaStyle, visual.palette.primary) {
+                            personaStyle = ps; prefs.personaStyle = ps
+                        }
+                    }
+                }
+                Spacer(Modifier.height(3.dp))
+                Text(personaStyle.desc, color = DeepXColors.InkDim, fontSize = 10.sp)
+
+                Spacer(Modifier.height(10.dp))
+                ToggleRow("Sci-Fi Micro-SFX (procedural)", sfxEnabled) { sfxEnabled = it; prefs.sfxEnabled = it }
+                Spacer(Modifier.height(6.dp))
+                LiquidGlassSlider("SFX Volume", "${(sfxVolume * 100).roundToInt()}%", sfxVolume, 0f..1f, visual.palette.primary, glassIntensity, {
+                    sfxVolume = it; prefs.sfxVolume = it
+                })
+                Spacer(Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TonalChip("Preview Wake Chime") { JarvisSfx.play(JarvisSfx.Effect.WAKE_CHIME) }
+                    TonalChip("Preview Action Lock") { JarvisSfx.play(JarvisSfx.Effect.ACTION_LOCK) }
+                }
+                Spacer(Modifier.height(8.dp))
+                ToggleRow("Launch into Jarvis Mode", launchInJarvisMode) { launchInJarvisMode = it; prefs.launchInJarvisMode = it }
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(
+                    onClick = onEnterJarvisMode,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(0.75.dp, visual.palette.primary.copy(alpha = 0.6f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Enter Jarvis Cinema HUD", color = visual.palette.primary, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                 }
             }
         }

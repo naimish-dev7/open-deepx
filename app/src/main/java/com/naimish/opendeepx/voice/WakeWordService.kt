@@ -26,6 +26,7 @@ import com.naimish.opendeepx.accessibility.ActionDispatcher
 import com.naimish.opendeepx.model.AgentStateHub
 import com.naimish.opendeepx.model.VoiceHudState
 import com.naimish.opendeepx.ui.MainActivity
+import com.naimish.opendeepx.ui.audio.JarvisSfx
 import com.naimish.opendeepx.ui.visual.AgentVisualHub
 import com.naimish.opendeepx.ui.visual.AgentVisualMode
 import org.json.JSONObject
@@ -206,9 +207,9 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
         AgentStateHub.setStopKillSwitch(false)
         AgentStateHub.setLastWakeEvent("Triggered: \"$matchedPhrase\"")
 
-        // 1. Tactile haptic pulse + subtle chime
+        // 1. Tactile haptic pulse + procedural Jarvis WAKE_CHIME
         vibratePulse()
-        playChime()
+        JarvisSfx.play(JarvisSfx.Effect.WAKE_CHIME)
 
         // 2. Pop up floating Liquid Glass HUD orb over ANY active app
         val prefs = OpenDeepXApp.instance.prefs
@@ -219,18 +220,24 @@ class WakeWordService : Service(), TextToSpeech.OnInitListener {
             AgentStateHub.setStopKillSwitch(true)
             AgentVisualHub.setMode(AgentVisualMode.IDLE)
             AgentVisualHub.setSpeechLevel(0f)
+            JarvisSfx.play(JarvisSfx.Effect.STANDBY_DOWN)
             stopService(Intent(this, LiveVoiceService::class.java))
             hud.hide()
         }
 
-        // 3. Speak Jarvis greeting aloud via built-in Android TTS
-        if (ttsReady) {
+        // 3. Route greeting through Live Gemini Voice if connected; fallback to offline TTS otherwise
+        if (AgentStateHub.liveConnected.value) {
+            val liveIntent = Intent(this, LiveVoiceService::class.java)
+                .setAction(LiveVoiceService.ACTION_SEND_TEXT)
+                .putExtra(LiveVoiceService.EXTRA_MESSAGE, "Speak this exact greeting briefly: ${prefs.wakeGreeting}")
+            ContextCompat.startForegroundService(this, liveIntent)
+        } else if (ttsReady) {
             tts?.setSpeechRate(prefs.voiceSpeed.coerceIn(0.7f, 1.5f))
             tts?.speak(prefs.wakeGreeting, TextToSpeech.QUEUE_FLUSH, null, "deepx_wake")
             mainHandler.postDelayed({
                 AgentVisualHub.setSpeechLevel(0f)
                 AgentVisualHub.setMode(AgentVisualMode.LISTENING, "voice_ready")
-            }, 2600L)
+            }, 2400L)
         }
 
         // 4. Execute trailing inline command immediately if present, else launch LiveVoiceService

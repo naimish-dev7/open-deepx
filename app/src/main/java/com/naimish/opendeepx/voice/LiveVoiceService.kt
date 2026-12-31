@@ -1,16 +1,28 @@
 package com.naimish.opendeepx.voice
 
+import android.annotation.SuppressLint
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.NoiseSuppressor
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import com.naimish.opendeepx.OpenDeepXApp
 import com.naimish.opendeepx.accessibility.OpenDeepXAccessibilityService
 import com.naimish.opendeepx.model.AgentStateHub
+import com.naimish.opendeepx.model.PersonaStyle
 import com.naimish.opendeepx.model.VoiceHudState
 import com.naimish.opendeepx.ui.MainActivity
+import com.naimish.opendeepx.ui.audio.JarvisSfx
+import com.naimish.opendeepx.ui.visual.AgentVisualHub
+import com.naimish.opendeepx.ui.visual.AgentVisualMode
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -24,14 +36,22 @@ import okhttp3.Request
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import okio.ByteString
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
- * Bidirectional Gemini Live WebSocket foreground service + draggable cockpit HUD pill.
- * Uses pure Kotlin + OkHttp WebSocket with exponential backoff on HTTP 429/503.
+ * Full-duplex Gemini Live WebSocket foreground service (pure Kotlin):
+ * - Real AudioTrack PCM playback (parses sample rate dynamically from MIME type, default 24000 Hz mono 16-bit)
+ * - Real AudioRecord 16000 Hz mono 16-bit mic capture w/ AcousticEchoCanceler & NoiseSuppressor
+ * - Real-time chunk RMS drives AgentVisualHub.speechLevel & micLevel (syncs 3D Figure & Fireball)
+ * - Barge-in support on serverContent.interrupted == true or strong local speech
+ * - Handles both text and binary WebSocket JSON frames + full close code/error diagnostics
+ * - Exponential backoff on transient HTTP/WS failures
  */
 class LiveVoiceService : Service() {
 
@@ -42,14 +62,31 @@ class LiveVoiceService : Service() {
         .pingInterval(20, TimeUnit.SECONDS)
         .build()
 
+    @Volatile
     private var socket: WebSocket? = null
+    @Volatile
+    private var setupReady = false
+    @Volatile
+    private var isPlayingPcm = false
+    @Volatile
+    private var pendingGreetingPrompt: String? = null
+    @Volatile
+    private var audioTrackRate = 24000
+
+    private var audioTrack: AudioTrack? = null
+    private var audioRecord: AudioRecord? = null
+    private var aec: AcousticEchoCanceler? = null
+    private var ns: NoiseSuppressor? = null
+    private var micJob: Job? = null
     private var snapshotJob: Job? = null
     private var reconnectAttempt = 0
+    private var pcmChunksRx = 0
+    private var micChunksTx = 0
 
     override fun onCreate() {
         super.onCreate()
         hud = FloatingHudManager(this)
-        startForeground(NOTIF_ID, buildNotification("Deepx Live ready"))
+        startForeground(NOTIF_ID, buildNotification("Jarvis Live initializing"))
         hud.show { stopSelf() }
 
         scope.launch {
@@ -67,6 +104,7 @@ class LiveVoiceService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
+                JarvisSfx.play(JarvisSfx.Effect.STANDBY_DOWN)
                 stopSelf()
                 return START_NOT_STICKY
             }
@@ -76,6 +114,30 @@ class LiveVoiceService : Service() {
                 hud.show { stopSelf() }
                 return START_STICKY
             }
+            ACTION_TEST_GREETING -> {
+                val prefs = OpenDeepXApp.instance.prefs
+                pendingGreetingPrompt = "Say exactly one calm sentence greeting me as ${prefs.honorific} using your configured persona. Speak now."
+                AgentStateHub.setStopKillSwitch(false)
+                if (setupReady && socket != null) {
+                    sendTextTurn(pendingGreetingPrompt!!)
+                    pendingGreetingPrompt = null
+                } else {
+                    connectWebSocket()
+                }
+                return START_STICKY
+            }
+            ACTION_SEND_TEXT -> {
+                val msg = intent.getStringExtra(EXTRA_MESSAGE).orEmpty()
+                if (msg.isNotBlank()) {
+                    if (setupReady && socket != null) {
+                        sendTextTurn(msg)
+                    } else {
+                        pendingGreetingPrompt = msg
+                        connectWebSocket()
+                    }
+                }
+                return START_STICKY
+            }
         }
         AgentStateHub.setStopKillSwitch(false)
         connectWebSocket()
@@ -83,64 +145,136 @@ class LiveVoiceService : Service() {
         return START_STICKY
     }
 
+    private fun normalizeModelId(raw: String): String {
+        val cleaned = raw.trim().replace(Regex("^(models/)+"), "")
+        return "models/$cleaned"
+    }
+
     private fun connectWebSocket() {
         val prefs = OpenDeepXApp.instance.prefs
         val key = prefs.geminiApiKey
         if (key.isBlank()) {
-            AgentStateHub.setHud(VoiceHudState.IDLE, "Add Gemini key")
+            setDiag("ERROR", "Missing Gemini API key", "Add your Gemini API key in Settings -> AI Providers before starting Live Voice.")
+            AgentStateHub.setHud(VoiceHudState.ERROR, "Missing Gemini key")
+            AgentVisualHub.setMode(AgentVisualMode.ERROR, "missing_key")
+            JarvisSfx.play(JarvisSfx.Effect.ALERT_SOFT)
             return
         }
         val base = prefs.liveEndpointUrl.ifBlank {
             "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1alpha.GenerativeService.BidiGenerateContent"
         }
         val url = if (base.contains("?")) "$base&key=$key" else "$base?key=$key"
+        val normalizedModel = normalizeModelId(prefs.liveModelId)
 
+        pcmChunksRx = 0
+        micChunksTx = 0
+        setupReady = false
+        AgentStateHub.setLiveConnected(false)
+        AgentStateHub.updateLiveDiag {
+            it.copy(
+                wsState = "CONNECTING",
+                detail = "Opening WebSocket...",
+                lastCloseCode = null,
+                lastErrorFull = "",
+                pcmChunksRx = 0,
+                micChunksTx = 0,
+                activeVoice = prefs.voiceName,
+                activeModel = normalizedModel,
+                lastCaption = ""
+            )
+        }
         AgentStateHub.setHud(VoiceHudState.LISTENING, "Connecting...")
-        val req = Request.Builder().url(url).build()
+        AgentVisualHub.setMode(AgentVisualMode.LISTENING, "ws_connect")
 
+        val req = Request.Builder().url(url).build()
         socket?.cancel()
         socket = wsClient.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 reconnectAttempt = 0
-                AgentStateHub.setHud(VoiceHudState.LISTENING, "${prefs.assistantName} · Listening")
-                sendSetupFrame(webSocket)
+                setDiag("SETUP_SENT", "Connected (HTTP ${response.code}), sending setup...", "")
+                sendSetupFrame(webSocket, normalizedModel)
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                val obj = runCatching { JSONObject(text) }.getOrNull() ?: return
-                if (obj.has("serverContent")) {
-                    AgentStateHub.setHud(VoiceHudState.SPEAKING, "${prefs.assistantName} · Speaking")
+                handleIncomingJson(text)
+            }
+
+            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                // Gemini Live often sends JSON payloads inside binary WebSocket frames!
+                handleIncomingJson(bytes.utf8())
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                setupReady = false
+                AgentStateHub.setLiveConnected(false)
+                val full = "WS closing code=$code reason=${reason.ifBlank { "(empty)" }}"
+                AgentStateHub.updateLiveDiag {
+                    it.copy(wsState = "CLOSED($code)", detail = full, lastCloseCode = code, lastErrorFull = full)
+                }
+                AgentStateHub.setHud(VoiceHudState.ERROR, "Closed ($code)")
+                stopMicCapture()
+                webSocket.close(code, reason)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                setupReady = false
+                AgentStateHub.setLiveConnected(false)
+                stopMicCapture()
+                val full = "WS closed code=$code reason=${reason.ifBlank { "(none)" }}"
+                AgentStateHub.updateLiveDiag {
+                    it.copy(
+                        wsState = "CLOSED($code)",
+                        detail = if (code == 1000) "Session ended cleanly" else full,
+                        lastCloseCode = code,
+                        lastErrorFull = if (code == 1000) it.lastErrorFull else full
+                    )
+                }
+                if (!AgentStateHub.stopKillSwitch.value) {
+                    AgentStateHub.setHud(VoiceHudState.IDLE, if (code == 1000) "Standing by" else "Closed ($code)")
+                    AgentVisualHub.setMode(if (code == 1000) AgentVisualMode.IDLE else AgentVisualMode.ERROR)
                 }
             }
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
-                val code = response?.code ?: 0
-                if (code == 429 || code == 503) {
-                    AgentStateHub.setHud(VoiceHudState.ERROR, "HTTP $code — retry/switch")
-                } else {
-                    AgentStateHub.setHud(VoiceHudState.ERROR, "Reconnecting...")
+                setupReady = false
+                AgentStateHub.setLiveConnected(false)
+                stopMicCapture()
+                val code = response?.code
+                val msg = response?.message.orEmpty()
+                val body = runCatching { response?.body?.string().orEmpty() }.getOrDefault("")
+                val full = buildString {
+                    if (code != null) append("HTTP $code $msg\n")
+                    append(t.message ?: t.javaClass.simpleName)
+                    if (body.isNotBlank()) append("\n$body")
                 }
-                scheduleReconnect()
-            }
-
-            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
-                if (!AgentStateHub.stopKillSwitch.value) {
-                    AgentStateHub.setHud(VoiceHudState.IDLE, "Live closed")
+                setDiag("ERROR", "Failure: ${code ?: t.javaClass.simpleName}", full)
+                AgentStateHub.setHud(VoiceHudState.ERROR, if (code != null) "HTTP $code" else "WS error")
+                AgentVisualHub.setMode(AgentVisualMode.ERROR, "ws_error")
+                JarvisSfx.play(JarvisSfx.Effect.ALERT_SOFT)
+                if (code != 401 && code != 403 && code != 404) {
+                    scheduleReconnect()
                 }
             }
         })
     }
 
-    private fun sendSetupFrame(ws: WebSocket) {
+    private fun sendSetupFrame(ws: WebSocket, normalizedModel: String) {
         val prefs = OpenDeepXApp.instance.prefs
+        val telemetry = DeviceTelemetry.compactLine(this)
+        val personaRule = when (prefs.personaStyle) {
+            PersonaStyle.CINEMATIC_CONCISE -> "Calm, composed, subtly dry-witted butler-engineer voice. Address the user as ${prefs.honorific}. Reply in 1-2 short spoken sentences unless asked for detail. Never speak markdown, bullet lists, or asterisks. Acknowledge actions crisply."
+            PersonaStyle.BALANCED_HINGLISH -> "Natural Hindi/Hinglish/English switching while staying concise and sharp. Address the user as ${prefs.honorific}. No markdown in spoken output."
+            PersonaStyle.DIRECT_MINIMAL -> "Ultra-short factual execution confirmations only. Address the user as ${prefs.honorific}."
+        }
         val setup = JSONObject().put(
             "setup",
             JSONObject().apply {
-                put("model", prefs.liveModelId)
+                put("model", normalizedModel)
                 put(
                     "generationConfig",
                     JSONObject().apply {
-                        put("responseModalities", JSONArray().put("AUDIO").put("TEXT"))
+                        // Audio-only modality avoids rejections on native-audio Live endpoints
+                        put("responseModalities", JSONArray().put("AUDIO"))
                         put(
                             "speechConfig",
                             JSONObject().put(
@@ -160,7 +294,7 @@ class LiveVoiceService : Service() {
                         JSONArray().put(
                             JSONObject().put(
                                 "text",
-                                "You are ${prefs.assistantName}, a concise live voice companion inside OpenDeepX. Language profile: ${prefs.languageProfile}. Target speaking pace: ${"%.1f".format(prefs.voiceSpeed)}x. Explain PDFs/screens line by line when asked."
+                                "You are ${prefs.assistantName}, inside OpenDeepX on Android. $personaRule Language: ${prefs.languageProfile}. Pace: ${"%.1f".format(prefs.voiceSpeed)}x. Live telemetry: $telemetry"
                             )
                         )
                     )
@@ -170,12 +304,256 @@ class LiveVoiceService : Service() {
         ws.send(setup.toString())
     }
 
+    private fun handleIncomingJson(raw: String) {
+        val obj = runCatching { JSONObject(raw) }.getOrNull()
+        if (obj == null) {
+            setDiag("ERROR", "Non-JSON frame received", raw)
+            return
+        }
+
+        if (obj.has("error")) {
+            val errTxt = obj.opt("error")?.toString().orEmpty()
+            setDiag("ERROR", "Server rejected frame", errTxt)
+            AgentStateHub.setHud(VoiceHudState.ERROR, "Server error")
+            AgentVisualHub.setMode(AgentVisualMode.ERROR, "server_err")
+            JarvisSfx.play(JarvisSfx.Effect.ALERT_SOFT)
+            return
+        }
+
+        if (obj.has("setupComplete")) {
+            setupReady = true
+            AgentStateHub.setLiveConnected(true)
+            setDiag("READY", "Setup complete — mic & speaker active", "")
+            AgentStateHub.setHud(VoiceHudState.LISTENING, "${OpenDeepXApp.instance.prefs.assistantName} · Listening")
+            AgentVisualHub.setMode(AgentVisualMode.LISTENING, "live_ready")
+            JarvisSfx.play(JarvisSfx.Effect.LISTEN_TICK)
+            startMicCapture()
+            pendingGreetingPrompt?.let { prompt ->
+                pendingGreetingPrompt = null
+                sendTextTurn(prompt)
+            }
+            return
+        }
+
+        val serverContent = obj.optJSONObject("serverContent") ?: return
+
+        if (serverContent.optBoolean("interrupted", false)) {
+            flushPlaybackForBargeIn()
+            return
+        }
+
+        val modelTurn = serverContent.optJSONObject("modelTurn")
+        val parts = modelTurn?.optJSONArray("parts")
+        if (parts != null) {
+            for (i in 0 until parts.length()) {
+                val part = parts.optJSONObject(i) ?: continue
+                val text = part.optString("text", "")
+                if (text.isNotBlank()) {
+                    AgentStateHub.updateLiveDiag { it.copy(lastCaption = text.take(180)) }
+                }
+                val inline = part.optJSONObject("inlineData") ?: continue
+                val mime = inline.optString("mimeType", "audio/pcm;rate=24000")
+                val dataB64 = inline.optString("data", "")
+                if (dataB64.isNotEmpty() && mime.contains("pcm", ignoreCase = true)) {
+                    val parsedRate = parseSampleRate(mime)
+                    playPcmChunk(dataB64, parsedRate)
+                }
+            }
+        }
+
+        if (serverContent.optBoolean("turnComplete", false)) {
+            isPlayingPcm = false
+            AgentVisualHub.setSpeechLevel(0f)
+            AgentStateHub.updateLiveDiag { it.copy(lastCaption = "") }
+            if (setupReady && !AgentStateHub.stopKillSwitch.value) {
+                AgentStateHub.setHud(VoiceHudState.LISTENING, "${OpenDeepXApp.instance.prefs.assistantName} · Listening")
+                AgentVisualHub.setMode(AgentVisualMode.LISTENING, "turn_done")
+            }
+        }
+    }
+
+    private fun parseSampleRate(mime: String): Int {
+        val m = Regex("rate=(\\d+)").find(mime)
+        return m?.groupValues?.getOrNull(1)?.toIntOrNull()?.coerceIn(8000, 48000) ?: 24000
+    }
+
+    private fun ensureAudioTrack(sampleRate: Int): AudioTrack? {
+        if (audioTrack != null && audioTrackRate == sampleRate) return audioTrack
+        runCatching { audioTrack?.stop(); audioTrack?.release() }
+        audioTrackRate = sampleRate
+        val minBuf = AudioTrack.getMinBufferSize(
+            sampleRate,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(4096)
+        return runCatching {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setSampleRate(sampleRate)
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(minBuf * 2)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build()
+                .also { it.play() }
+        }.getOrNull().also { audioTrack = it }
+    }
+
+    private fun playPcmChunk(base64Data: String, sampleRate: Int) {
+        scope.launch(Dispatchers.IO) {
+            val bytes = runCatching { Base64.getDecoder().decode(base64Data) }.getOrNull() ?: return@launch
+            val track = ensureAudioTrack(sampleRate)
+            if (track == null) {
+                setDiag("ERROR", "AudioTrack init failed ($sampleRate Hz)", "Failed to allocate AudioTrack buffer at $sampleRate Hz.")
+                return@launch
+            }
+            isPlayingPcm = true
+            val rms = computePcm16Rms(bytes, bytes.size)
+            pcmChunksRx++
+            AgentVisualHub.setSpeechLevel((rms * 3.8f).coerceIn(0f, 1f))
+            AgentVisualHub.setMode(AgentVisualMode.SPEAKING, "audio_rx")
+            AgentStateHub.setHud(VoiceHudState.SPEAKING, "${OpenDeepXApp.instance.prefs.assistantName} · Speaking")
+            AgentStateHub.updateLiveDiag {
+                it.copy(
+                    wsState = "AUDIO_RX",
+                    detail = "Playing ${sampleRate} Hz PCM",
+                    pcmChunksRx = pcmChunksRx,
+                    sampleRateHz = sampleRate
+                )
+            }
+            runCatching {
+                track.write(bytes, 0, bytes.size, AudioTrack.WRITE_BLOCKING)
+            }
+        }
+    }
+
+    private fun flushPlaybackForBargeIn() {
+        runCatching {
+            audioTrack?.pause()
+            audioTrack?.flush()
+            audioTrack?.play()
+        }
+        isPlayingPcm = false
+        AgentVisualHub.setSpeechLevel(0f)
+        AgentVisualHub.setMode(AgentVisualMode.LISTENING, "barge_in")
+        AgentStateHub.setHud(VoiceHudState.LISTENING, "Listening")
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun startMicCapture() {
+        if (micJob?.isActive == true) return
+        micJob = scope.launch(Dispatchers.IO) {
+            val rate = 16000
+            val minBuf = AudioRecord.getMinBufferSize(
+                rate,
+                AudioFormat.CHANNEL_IN_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(3200)
+            val rec = runCatching {
+                AudioRecord(
+                    MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+                    rate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    minBuf * 2
+                )
+            }.getOrNull()
+            if (rec == null || rec.state != AudioRecord.STATE_INITIALIZED) {
+                setDiag("ERROR", "Mic AudioRecord init failed", "Grant RECORD_AUDIO permission and ensure no other app locks the microphone.")
+                return@launch
+            }
+            audioRecord = rec
+            runCatching {
+                if (AcousticEchoCanceler.isAvailable()) {
+                    aec = AcousticEchoCanceler.create(rec.audioSessionId)?.apply { enabled = true }
+                }
+                if (NoiseSuppressor.isAvailable()) {
+                    ns = NoiseSuppressor.create(rec.audioSessionId)?.apply { enabled = true }
+                }
+            }
+            runCatching { rec.startRecording() }
+            val buf = ByteArray(minBuf)
+            while (isActive && setupReady && !AgentStateHub.stopKillSwitch.value) {
+                if (AgentStateHub.pausedForBanking.value || AgentStateHub.autoPausedBankPkg.value != null) {
+                    delay(300L)
+                    continue
+                }
+                val read = rec.read(buf, 0, buf.size)
+                if (read > 0) {
+                    val rms = computePcm16Rms(buf, read)
+                    val smoothed = (rms * 4.2f).coerceIn(0f, 1f)
+                    AgentVisualHub.setMicLevel(smoothed)
+                    // Strong local barge-in if user speaks loudly while audio plays
+                    if (isPlayingPcm && rms > 0.22f) {
+                        flushPlaybackForBargeIn()
+                    }
+                    val b64 = Base64.getEncoder().encodeToString(if (read == buf.size) buf else buf.copyOf(read))
+                    val payload = JSONObject().put(
+                        "realtimeInput",
+                        JSONObject().put(
+                            "mediaChunks",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("mimeType", "audio/pcm;rate=16000")
+                                    .put("data", b64)
+                            )
+                        )
+                    )
+                    socket?.send(payload.toString())
+                    micChunksTx++
+                    if (micChunksTx % 15 == 0) {
+                        AgentStateHub.updateLiveDiag { it.copy(micChunksTx = micChunksTx) }
+                    }
+                }
+            }
+            stopMicCapture()
+        }
+    }
+
+    private fun stopMicCapture() {
+        micJob?.cancel()
+        micJob = null
+        runCatching { aec?.release() }; aec = null
+        runCatching { ns?.release() }; ns = null
+        runCatching { audioRecord?.stop(); audioRecord?.release() }
+        audioRecord = null
+        AgentVisualHub.setMicLevel(0f)
+    }
+
+    private fun sendTextTurn(prompt: String) {
+        val ws = socket ?: return
+        val frame = JSONObject().put(
+            "clientContent",
+            JSONObject().apply {
+                put("turnComplete", true)
+                put(
+                    "turns",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", JSONArray().put(JSONObject().put("text", prompt)))
+                    )
+                )
+            }
+        )
+        ws.send(frame.toString())
+    }
+
     private fun startThrottledScreenSnapshots() {
         snapshotJob?.cancel()
         snapshotJob = scope.launch {
             while (isActive) {
-                delay(4500L)
-                if (AgentStateHub.pausedForBanking.value || AgentStateHub.stopKillSwitch.value) continue
+                delay(5000L)
+                if (!setupReady || AgentStateHub.pausedForBanking.value || AgentStateHub.stopKillSwitch.value) continue
                 val ws = socket ?: continue
                 val snap = OpenDeepXAccessibilityService.instance?.captureCompactSnapshot() ?: continue
                 if (snap.isBanking || snap.hasPasswordField || snap.compactText.isBlank()) continue
@@ -206,6 +584,31 @@ class LiveVoiceService : Service() {
         }
     }
 
+    private fun computePcm16Rms(data: ByteArray, length: Int): Float {
+        var sum = 0.0
+        var count = 0
+        var i = 0
+        while (i + 1 < length) {
+            val lo = data[i].toInt() and 0xFF
+            val hi = data[i + 1].toInt()
+            val sample = ((hi shl 8) or lo).toShort() / 32768.0
+            sum += sample * sample
+            count++
+            i += 2
+        }
+        return if (count == 0) 0f else sqrt(sum / count).toFloat()
+    }
+
+    private fun setDiag(state: String, detail: String, fullError: String) {
+        AgentStateHub.updateLiveDiag {
+            it.copy(
+                wsState = state,
+                detail = detail,
+                lastErrorFull = if (fullError.isNotBlank()) fullError else it.lastErrorFull
+            )
+        }
+    }
+
     private fun scheduleReconnect() {
         if (AgentStateHub.stopKillSwitch.value) return
         val backoffMs = min(30_000L, 1500L * (1L shl reconnectAttempt.coerceAtMost(4)))
@@ -232,15 +635,22 @@ class LiveVoiceService : Service() {
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(openPi)
-            .addAction(0, "STOP", stopPi)
+            .addAction(0, "Stop", stopPi)
             .build()
     }
 
     override fun onDestroy() {
+        setupReady = false
+        AgentStateHub.setLiveConnected(false)
         snapshotJob?.cancel()
+        stopMicCapture()
         socket?.cancel()
+        runCatching { audioTrack?.stop(); audioTrack?.release() }
+        audioTrack = null
         hud.hide()
-        AgentStateHub.setHud(VoiceHudState.IDLE, "Stopped")
+        AgentVisualHub.setSpeechLevel(0f)
+        AgentVisualHub.setMicLevel(0f)
+        AgentStateHub.setHud(VoiceHudState.IDLE, "Standing by")
         scope.cancel()
         super.onDestroy()
     }
@@ -251,6 +661,8 @@ class LiveVoiceService : Service() {
         private const val NOTIF_ID = 4101
         const val ACTION_STOP = "com.naimish.opendeepx.voice.STOP"
         const val ACTION_NOTIFY = "com.naimish.opendeepx.voice.NOTIFY"
+        const val ACTION_TEST_GREETING = "com.naimish.opendeepx.voice.TEST_GREETING"
+        const val ACTION_SEND_TEXT = "com.naimish.opendeepx.voice.SEND_TEXT"
         const val EXTRA_MESSAGE = "extra_message"
     }
 }

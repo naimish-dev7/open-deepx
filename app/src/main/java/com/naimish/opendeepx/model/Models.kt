@@ -45,19 +45,38 @@ enum class ProviderType(
     )
 }
 
+enum class PersonaStyle(val label: String, val desc: String) {
+    CINEMATIC_CONCISE("Cinematic Concise", "Calm butler-engineer, 1-2 short spoken lines"),
+    BALANCED_HINGLISH("Balanced Hinglish", "Natural Hindi / Hinglish / English switching"),
+    DIRECT_MINIMAL("Direct Minimal", "Ultra-short factual execution confirmations")
+}
+
 enum class VoiceHudState(val label: String) {
     IDLE("Idle"),
     LISTENING("Listening"),
     THINKING("Thinking"),
     SPEAKING("Speaking"),
     PAUSED("Bank-Paused"),
-    ERROR("Reconnecting")
+    ERROR("Error")
 }
+
+data class LiveDiagState(
+    val wsState: String = "IDLE",
+    val detail: String = "Not connected",
+    val lastCloseCode: Int? = null,
+    val lastErrorFull: String = "",
+    val pcmChunksRx: Int = 0,
+    val micChunksTx: Int = 0,
+    val sampleRateHz: Int = 24000,
+    val activeVoice: String = "Puck",
+    val activeModel: String = "",
+    val lastCaption: String = ""
+)
 
 data class AgentStep(
     val title: String,
     val detail: String,
-    val status: String = "OK" // OK | BLOCKED | CONFIRM | ERR
+    val status: String = "OK"
 )
 
 data class ChatMessage(
@@ -87,7 +106,7 @@ data class SavedPrompt(
 data class McpLogEntry(
     val id: Long = System.nanoTime(),
     val tool: String,
-    val status: String, // Allowed | Blocked | Needs Confirm | Error
+    val status: String,
     val note: String,
     val timestamp: String = nowClock()
 )
@@ -104,7 +123,7 @@ object AgentStateHub {
     private val _hudState = MutableStateFlow(VoiceHudState.IDLE)
     val hudState: StateFlow<VoiceHudState> = _hudState.asStateFlow()
 
-    private val _hudNote = MutableStateFlow("Ready")
+    private val _hudNote = MutableStateFlow("Standing by")
     val hudNote: StateFlow<String> = _hudNote.asStateFlow()
 
     private val _pausedForBanking = MutableStateFlow(false)
@@ -121,6 +140,12 @@ object AgentStateHub {
 
     private val _lastWakeEvent = MutableStateFlow("")
     val lastWakeEvent: StateFlow<String> = _lastWakeEvent.asStateFlow()
+
+    private val _liveConnected = MutableStateFlow(false)
+    val liveConnected: StateFlow<Boolean> = _liveConnected.asStateFlow()
+
+    private val _liveDiag = MutableStateFlow(LiveDiagState())
+    val liveDiag: StateFlow<LiveDiagState> = _liveDiag.asStateFlow()
 
     private val _mcpLogs = MutableStateFlow<List<McpLogEntry>>(emptyList())
     val mcpLogs: StateFlow<List<McpLogEntry>> = _mcpLogs.asStateFlow()
@@ -142,7 +167,7 @@ object AgentStateHub {
     fun setPausedForBanking(paused: Boolean) {
         _pausedForBanking.value = paused
         if (paused) setHud(VoiceHudState.PAUSED, "Bank-Safe active")
-        else if (_hudState.value == VoiceHudState.PAUSED) setHud(VoiceHudState.IDLE, "Resumed")
+        else if (_hudState.value == VoiceHudState.PAUSED) setHud(VoiceHudState.IDLE, "Standing by")
     }
 
     fun setAutoPausedBankPkg(pkg: String?) {
@@ -151,7 +176,7 @@ object AgentStateHub {
 
     fun setStopKillSwitch(stopped: Boolean) {
         _stopKillSwitch.value = stopped
-        if (stopped) setHud(VoiceHudState.IDLE, "STOP engaged")
+        if (stopped) setHud(VoiceHudState.IDLE, "Stopped")
     }
 
     fun setMcpRunning(running: Boolean) {
@@ -166,12 +191,20 @@ object AgentStateHub {
         _lastWakeEvent.value = text
     }
 
+    fun setLiveConnected(connected: Boolean) {
+        _liveConnected.value = connected
+    }
+
+    fun updateLiveDiag(transform: (LiveDiagState) -> LiveDiagState) {
+        _liveDiag.value = transform(_liveDiag.value)
+    }
+
     fun setForegroundPkg(pkg: String) {
         _lastForegroundPkg.value = pkg
     }
 
     fun addMcpLog(tool: String, status: String, note: String) {
-        val safeNote = note.take(120)
+        val safeNote = note.take(160)
         val entry = McpLogEntry(tool = tool, status = status, note = safeNote)
         _mcpLogs.value = (listOf(entry) + _mcpLogs.value).take(60)
     }

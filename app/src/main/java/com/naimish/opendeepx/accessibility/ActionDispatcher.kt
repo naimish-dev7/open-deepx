@@ -12,6 +12,7 @@ import android.view.accessibility.AccessibilityNodeInfo
 import com.naimish.opendeepx.model.AgentStateHub
 import com.naimish.opendeepx.model.ConfirmationRequest
 import com.naimish.opendeepx.security.SafetyGuard
+import com.naimish.opendeepx.ui.audio.JarvisSfx
 import com.naimish.opendeepx.ui.visual.AgentVisualHub
 import com.naimish.opendeepx.ui.visual.AgentVisualMode
 import org.json.JSONArray
@@ -147,6 +148,7 @@ object ActionDispatcher {
             val nx = ((x / dw.toFloat()) * 2f - 1f).coerceIn(-1f, 1f)
             val ny = ((y / dh.toFloat()) * 2f - 1f).coerceIn(-1f, 1f)
             AgentVisualHub.setTarget(nx, ny, normalized)
+            JarvisSfx.play(JarvisSfx.Effect.ACTION_LOCK)
         }
 
         return when (normalized) {

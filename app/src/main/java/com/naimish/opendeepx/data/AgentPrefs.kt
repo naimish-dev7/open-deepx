@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.naimish.opendeepx.model.PersonaStyle
 import com.naimish.opendeepx.model.ProviderType
 import com.naimish.opendeepx.ui.visual.AccentPalette
 import com.naimish.opendeepx.ui.visual.GraphicsQuality
@@ -147,6 +148,29 @@ class AgentPrefs(context: Context) {
         get() = sp.getString("assistant_name", "Jarvis") ?: "Jarvis"
         set(value) = sp.edit().putString("assistant_name", value.trim().ifEmpty { "Jarvis" }).apply()
 
+    // V5 Movie-JARVIS persona, SFX & Cinema HUD preferences
+    var honorific: String
+        get() = sp.getString("honorific", "Sir") ?: "Sir"
+        set(value) = sp.edit().putString("honorific", value.trim().ifEmpty { "Sir" }).apply()
+
+    var personaStyle: PersonaStyle
+        get() = runCatching {
+            PersonaStyle.valueOf(sp.getString("persona_style", PersonaStyle.CINEMATIC_CONCISE.name)!!)
+        }.getOrDefault(PersonaStyle.CINEMATIC_CONCISE)
+        set(value) = sp.edit().putString("persona_style", value.name).apply()
+
+    var sfxEnabled: Boolean
+        get() = sp.getBoolean("sfx_enabled", true)
+        set(value) = sp.edit().putBoolean("sfx_enabled", value).apply()
+
+    var sfxVolume: Float
+        get() = sp.getFloat("sfx_volume", 0.55f).coerceIn(0f, 1f)
+        set(value) = sp.edit().putFloat("sfx_volume", value.coerceIn(0f, 1f)).apply()
+
+    var launchInJarvisMode: Boolean
+        get() = sp.getBoolean("launch_in_jarvis_mode", false)
+        set(value) = sp.edit().putBoolean("launch_in_jarvis_mode", value).apply()
+
     var languageProfile: String
         get() = sp.getString("language_profile", "Auto (Hindi/Hinglish/Urdu/Bangla/Nepali/EN + 70)") ?: "English"
         set(value) = sp.edit().putString("language_profile", value).apply()
@@ -210,7 +234,7 @@ class AgentPrefs(context: Context) {
         set(value) = sp.edit().putString("wake_phrases_csv", value.trim()).apply()
 
     var wakeGreeting: String
-        get() = sp.getString("wake_greeting", "Welcome home boss. Online and ready.") ?: "Welcome home boss. Online and ready."
+        get() = sp.getString("wake_greeting", "Systems online, Sir. Standing by.") ?: "Systems online, Sir. Standing by."
         set(value) = sp.edit().putString("wake_greeting", value.trim()).apply()
 
     var wakeCooldownMs: Long
